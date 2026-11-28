@@ -1,7 +1,68 @@
 import Cocoa
 import FlutterMacOS
+import ServiceManagement
 import window_manager
-import LaunchAtLogin
+
+/// Built-in Launch-at-Login helper supporting macOS 11 Big Sur through macOS 26 Tahoe
+/// without external SPM dependencies:
+/// - macOS 13+: uses `SMAppService.mainApp`
+/// - macOS 11–12: manages a user LaunchAgent plist at
+///   `~/Library/LaunchAgents/com.github.igoogolx.lux.login.plist`
+private enum LuxLaunchAtLogin {
+  private static let agentLabel = "com.github.igoogolx.lux.login"
+
+  private static var agentURL: URL {
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    return home
+      .appendingPathComponent("Library", isDirectory: true)
+      .appendingPathComponent("LaunchAgents", isDirectory: true)
+      .appendingPathComponent("\(agentLabel).plist", isDirectory: false)
+  }
+
+  static var isEnabled: Bool {
+    get {
+      if #available(macOS 13.0, *) {
+        return SMAppService.mainApp.status == .enabled
+      }
+      return FileManager.default.fileExists(atPath: agentURL.path)
+    }
+    set {
+      if #available(macOS 13.0, *) {
+        do {
+          if newValue {
+            try SMAppService.mainApp.register()
+          } else {
+            try SMAppService.mainApp.unregister()
+          }
+        } catch {
+          NSLog("[LuxLaunchAtLogin] SMAppService error: %@", error.localizedDescription)
+        }
+        return
+      }
+      // macOS 11–12 fallback via user LaunchAgent plist
+      let fm = FileManager.default
+      let url = agentURL
+      if newValue {
+        let exePath = Bundle.main.executablePath ?? "/Applications/Lux.app/Contents/MacOS/Lux"
+        let plist: [String: Any] = [
+          "Label": agentLabel,
+          "ProgramArguments": [exePath],
+          "RunAtLoad": true,
+          "KeepAlive": false,
+        ]
+        do {
+          try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+          let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+          try data.write(to: url, options: .atomic)
+        } catch {
+          NSLog("[LuxLaunchAtLogin] LaunchAgent write error: %@", error.localizedDescription)
+        }
+      } else {
+        try? fm.removeItem(at: url)
+      }
+    }
+  }
+}
 
 /// Passive behind-window vibrancy backdrop that never intercepts mouse events.
 private final class PassThroughVisualEffectView: NSVisualEffectView {
@@ -90,17 +151,18 @@ class MainFlutterWindow: NSWindow {
       self.surfaceChannel?.invokeMethod("onSurfaceTierChanged", arguments: self.currentSurfaceTier())
     }
 
-    // LaunchAtLogin channel
+    // LaunchAtLogin channel (SMAppService on macOS 13+, LaunchAgent on macOS 11–12)
     FlutterMethodChannel(
       name: "launch_at_startup",
       binaryMessenger: flutterViewController.engine.binaryMessenger
     ).setMethodCallHandler { (_ call: FlutterMethodCall, result: @escaping FlutterResult) in
       switch call.method {
       case "launchAtStartupIsEnabled":
-        result(LaunchAtLogin.isEnabled)
+        result(LuxLaunchAtLogin.isEnabled)
       case "launchAtStartupSetEnabled":
-        if let arguments = call.arguments as? [String: Any] {
-          LaunchAtLogin.isEnabled = arguments["setEnabledValue"] as! Bool
+        if let arguments = call.arguments as? [String: Any],
+           let enabled = arguments["setEnabledValue"] as? Bool {
+          LuxLaunchAtLogin.isEnabled = enabled
         }
         result(nil)
       default:
@@ -238,8 +300,19 @@ class MainFlutterWindow: NSWindow {
 
   // MARK: - Native macOS Liquid Glass / Vibrancy surface
 
+  /// Older Intel Macs (e.g. 2013–2015 MacBook Air/Pro with Intel HD/Iris GPUs)
+  /// and macOS 11–12 run much cooler and smoother without multi-layer
+  /// behind-window NSVisualEffectView blur compositing underneath Flutter.
+  private var isLegacyGraphicsMac: Bool {
+    #if arch(x86_64)
+    return true
+    #else
+    return ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 13
+    #endif
+  }
+
   private func currentSurfaceTier() -> String {
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || isLegacyGraphicsMac {
       return "opaque"
     }
     if #available(macOS 26.0, *) {
@@ -325,7 +398,7 @@ class MainFlutterWindow: NSWindow {
   }
 
   private func refreshSurfaceTransparency() {
-    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || isLegacyGraphicsMac
     if reduced {
       self.isOpaque = true
       self.backgroundColor = .windowBackgroundColor

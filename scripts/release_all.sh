@@ -78,7 +78,7 @@ cleanup_on_err() {
   echo "==> [ERROR] Build failed at line $line (exit code $ec)!" >&2
   [ -n "${MAC_PID:-}" ] && kill "$MAC_PID" 2>/dev/null || true
   [ -n "${WIN_PID:-}" ] && kill "$WIN_PID" 2>/dev/null || true
-  rm -f "$REPO/dist/win_lux_core.exe" "$REPO/dist/win_build_all.ps1" 2>/dev/null || true
+  rm -f "$REPO/dist/win_lux_core.exe" "$REPO/dist/win_lux_win7.exe" "$REPO/dist/win_build_all.ps1" 2>/dev/null || true
   if [ -f "$PUBSPEC_BACKUP" ]; then
     echo "==> Restoring original pubspec.yaml from backup..." >&2
     cp -f "$PUBSPEC_BACKUP" "$ORIG_PUBSPEC"
@@ -220,39 +220,67 @@ echo "==> dist-setup.iss configured for $CHANNEL compression"
 # Never bundle Windows lux_core.exe inside macOS app assets
 rm -f "$REPO/assets/bin/lux_core.exe" 2>/dev/null || true
 
-# ── Step 2.5: Cross-compile & cache Windows lux_core.exe natively on Mac ──
+# ── Step 2.5: Ensure legacy-compat Go 1.26 toolchain & compile cores ──────
+# Compiles:
+#   1) Universal macOS 11+ assets/bin/lux_core (arm64 + x86_64, minos 11.0)
+#   2) Windows 7–11 lux_core.exe (ProcessPrng + RtlGenRandom Win7 fallback)
+#   3) Windows 7/8 native Win32 tray shell lux_win7.exe
+bash "$REPO/scripts/setup_legacy_go.sh"
+LEGACY_GO="${LUX_LEGACY_GOROOT:-$HOME/go-legacy-1.26}/bin/go"
+[ -x "$LEGACY_GO" ] || { echo "ERROR: legacy Go toolchain missing at $LEGACY_GO"; exit 1; }
+
 WIN_CORE_CACHE_DIR="/tmp/lux-win-core-cache"
 WIN_CORE_CACHED_EXE="$WIN_CORE_CACHE_DIR/lux_core.exe"
+WIN7_TRAY_CACHED_EXE="$WIN_CORE_CACHE_DIR/lux_win7.exe"
+MAC_CORE_CACHED_BIN="$WIN_CORE_CACHE_DIR/lux_core_darwin_universal"
 WIN_CORE_CACHE_KEY_FILE="$WIN_CORE_CACHE_DIR/cache.key"
 mkdir -p "$WIN_CORE_CACHE_DIR"
 
 ITUN_HEAD=$(git -C "$ITUN_DIR" rev-parse HEAD 2>/dev/null || echo "no-git")
 ITUN_DIFF_HASH=$(git -C "$ITUN_DIR" diff 2>/dev/null | shasum -a 256 | awk '{print $1}')
-WIN_CORE_KEY="${ITUN_HEAD}:${ITUN_DIFF_HASH}:with_gvisor"
+WIN_CORE_KEY="${ITUN_HEAD}:${ITUN_DIFF_HASH}:with_gvisor:legacy126_v1"
 
-if [ -s "$WIN_CORE_CACHED_EXE" ] && [ -f "$WIN_CORE_CACHE_KEY_FILE" ] && [ "$(cat "$WIN_CORE_CACHE_KEY_FILE")" = "$WIN_CORE_KEY" ]; then
-  echo "==> Windows lux_core.exe cache HIT ($WIN_CORE_KEY)"
+if [ -s "$WIN_CORE_CACHED_EXE" ] && [ -s "$WIN7_TRAY_CACHED_EXE" ] && [ -s "$MAC_CORE_CACHED_BIN" ] && [ -f "$WIN_CORE_CACHE_KEY_FILE" ] && [ "$(cat "$WIN_CORE_CACHE_KEY_FILE")" = "$WIN_CORE_KEY" ]; then
+  echo "==> Core binaries cache HIT ($WIN_CORE_KEY)"
 else
-  echo "==> Windows lux_core.exe cache MISS — cross-compiling on Mac (with_gvisor)..."
+  echo "==> Core binaries cache MISS — compiling Win7-11 + macOS 11+ binaries with $LEGACY_GO..."
   CORE_T0=$(date +%s)
   WIN_CORE_TMP_OUT="$WIN_CORE_CACHE_DIR/lux_core.exe.tmp.$$"
+  WIN7_TRAY_TMP_OUT="$WIN_CORE_CACHE_DIR/lux_win7.exe.tmp.$$"
+  MAC_ARM_TMP="$WIN_CORE_CACHE_DIR/lux_core_arm64.tmp.$$"
+  MAC_AMD_TMP="$WIN_CORE_CACHE_DIR/lux_core_amd64.tmp.$$"
+  MAC_UNI_TMP="$WIN_CORE_CACHE_DIR/lux_core_uni.tmp.$$"
   (
     cd "$ITUN_DIR"
-    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags with_gvisor -ldflags="-s -w" -trimpath -o "$WIN_CORE_TMP_OUT" .
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$LEGACY_GO" build -tags with_gvisor -ldflags="-s -w" -trimpath -o "$WIN_CORE_TMP_OUT" .
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$LEGACY_GO" build -ldflags="-s -w -H=windowsgui" -trimpath -o "$WIN7_TRAY_TMP_OUT" ./cmd/lux_win7
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$LEGACY_GO" build -tags with_gvisor -ldflags="-s -w" -trimpath -o "$MAC_ARM_TMP" .
+    CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$LEGACY_GO" build -tags with_gvisor -ldflags="-s -w" -trimpath -o "$MAC_AMD_TMP" .
+    lipo -create -output "$MAC_UNI_TMP" "$MAC_ARM_TMP" "$MAC_AMD_TMP"
+    rm -f "$MAC_ARM_TMP" "$MAC_AMD_TMP"
   )
-  [ -s "$WIN_CORE_TMP_OUT" ] || { echo "ERROR: Mac Go cross-compile of lux_core.exe failed"; exit 1; }
+  [ -s "$WIN_CORE_TMP_OUT" ] || { echo "ERROR: Go cross-compile of lux_core.exe failed"; exit 1; }
+  [ -s "$WIN7_TRAY_TMP_OUT" ] || { echo "ERROR: Go cross-compile of lux_win7.exe failed"; exit 1; }
+  [ -s "$MAC_UNI_TMP" ] || { echo "ERROR: Go compile of universal macOS lux_core failed"; exit 1; }
   mv -f "$WIN_CORE_TMP_OUT" "$WIN_CORE_CACHED_EXE"
+  mv -f "$WIN7_TRAY_TMP_OUT" "$WIN7_TRAY_CACHED_EXE"
+  mv -f "$MAC_UNI_TMP" "$MAC_CORE_CACHED_BIN"
   printf '%s' "$WIN_CORE_KEY" > "$WIN_CORE_CACHE_KEY_FILE"
   CORE_DT=$(( $(date +%s) - CORE_T0 ))
-  echo "==> Windows lux_core.exe compiled in ${CORE_DT}s and cached ($WIN_CORE_KEY)"
+  echo "==> All core binaries compiled in ${CORE_DT}s and cached ($WIN_CORE_KEY)"
 fi
 
+cp -f "$MAC_CORE_CACHED_BIN" "$REPO/assets/bin/lux_core"
+chmod +x "$REPO/assets/bin/lux_core"
+MAC_HASH=$(shasum -a 256 "$REPO/assets/bin/lux_core" | awk '{print $1}')
 WIN_HASH=$(shasum -a 256 "$WIN_CORE_CACHED_EXE" | awk '{print $1}')
-echo "==> Windows core hash: $WIN_HASH"
+echo "==> macOS core hash: $MAC_HASH | Windows core hash: $WIN_HASH"
 python3 -c "
 import re
 with open('$REPO/lib/core/checksum.dart') as f: c = f.read()
 c = re.sub(r'windowsAmd64Checksum = \"[a-f0-9]*\"', 'windowsAmd64Checksum = \"$WIN_HASH\"', c)
+c = re.sub(r'darwinAmd64Checksum = \"[a-f0-9]*\"', 'darwinAmd64Checksum = \"$MAC_HASH\"', c)
+c = re.sub(r'darwinArm64Checksum = \"[a-f0-9]*\"', 'darwinArm64Checksum = \"$MAC_HASH\"', c)
 with open('$REPO/lib/core/checksum.dart', 'w') as f: f.write(c)
 "
 
@@ -270,8 +298,33 @@ build_macos() {
   rm -f "$REPO/assets/bin/lux_core.exe" 2>/dev/null || true
 
   local APP="build/macos/Build/Products/Release/Lux.app"
+  # Remove any stale app bundle so removed frameworks (e.g. objective_c.framework)
+  # can never linger inside Lux.app/Contents/Frameworks.
+  rm -rf "$APP"
   flutter build macos --release --no-pub
+  # Lower LC_BUILD_VERSION minos from 12.0 -> 11.0 on the Runner executable and
+  # CocoaPod plugin frameworks (already linked with -Wl,-no_fixup_chains and zero
+  # macOS 12+ symbols) so one single universal DMG runs on macOS 11 Big Sur -> 26 Tahoe.
+  echo "==> [macOS] Marking Mach-O binaries for macOS 11.0 Big Sur compatibility..."
+  python3 - "$APP" <<'PYEOF'
+import os, subprocess, sys
+app = sys.argv[1]
+for root, _, files in os.walk(app):
+    for f in files:
+        p = os.path.join(root, f)
+        if os.path.islink(p): continue
+        if "FlutterMacOS" in p or "App.framework" in p or "lux_core" in p: continue
+        out = subprocess.run(["file", "-b", p], capture_output=True, text=True).stdout
+        if "Mach-O" not in out: continue
+        ot = subprocess.run(["otool", "-l", p], capture_output=True, text=True).stdout
+        if "LC_DYLD_CHAINED_FIXUPS" in ot:
+            print(f"WARN: {p} still has LC_DYLD_CHAINED_FIXUPS")
+        subprocess.run(["vtool", "-set-build-version", "macos", "11.0", "12.0", "-replace", "-output", p, p], check=True)
+PYEOF
+  /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 11.0" "$APP/Contents/Info.plist"
   xattr -cr "$APP"
+  # Re-sign after vtool + Info.plist update (vtool invalidates Xcode's ad-hoc signature)
+  codesign --force --deep --sign - "$APP" 2>/dev/null || true
   bash "$REPO/scripts/sign_and_notarize.sh" app "$APP" 2>/dev/null || true
 
   # Build DMG
@@ -441,7 +494,7 @@ foreach ($copiedFile in @("C:\lux-build\lux\pubspec.yaml", "C:\lux-build\lux\lib
   if (Test-Path -LiteralPath $copiedFile) { (Get-Item -LiteralPath $copiedFile -Force).Attributes = 'Normal' }
 }
 
-# 2. Copy Mac-cross-compiled cached lux_core.exe into Windows assets\bin
+# 2. Copy Mac-cross-compiled cached lux_core.exe + Win7 tray lux_win7.exe
 $coreShare = "$RepoShare\dist\win_lux_core.exe"
 $coreDest = "C:\lux-build\lux\assets\bin\lux_core.exe"
 New-Item -ItemType Directory -Force -Path "C:\lux-build\lux\assets\bin" | Out-Null
@@ -456,6 +509,18 @@ if (-not (Test-Path $coreDest) -or ((Get-Item $coreDest).Length -lt 1000000)) {
   exit 1
 }
 Write-Host "==> [VM] lux_core.exe staged ($((Get-Item $coreDest).Length) bytes)"
+
+$win7Share = "$RepoShare\dist\win_lux_win7.exe"
+$win7Dir = "C:\lux-build\lux\build\windows\legacy"
+$win7Dest = Join-Path $win7Dir "lux_win7.exe"
+New-Item -ItemType Directory -Force -Path $win7Dir | Out-Null
+if (-not (Test-Path $win7Share)) {
+  Write-Host "WIN7_TRAY_MISSING_ON_SHARE: $win7Share"
+  exit 1
+}
+Copy-Item -Force $win7Share $win7Dest
+& attrib -R -H -S $win7Dest 2>$null
+Write-Host "==> [VM] lux_win7.exe staged ($((Get-Item $win7Dest).Length) bytes)"
 
 # 3. Clean stale plugins/assets & run Flutter Windows build
 Set-Location C:\lux-build\lux
@@ -589,8 +654,12 @@ if (($cCheck -match "procedure KillLux") -and ($cCheck -match "function Initiali
 New-Item -ItemType Directory -Force -Path "C:\lux-build\dist2" | Out-Null
 Get-ChildItem "C:\lux-build\dist2\*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
-Write-Host "==> [VM] Running ISCC.exe dist-setup.iss ($comp, SolidCompression=$solid)..."
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "C:\lux-build\lux\dist-setup.iss"
+$iscc = "C:\Program Files (x86)\Inno Setup 6.2\ISCC.exe"
+if (-not (Test-Path $iscc)) {
+  $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+}
+Write-Host "==> [VM] Running $iscc dist-setup.iss ($comp, SolidCompression=$solid)..."
+& $iscc "C:\lux-build\lux\dist-setup.iss"
 if ($LASTEXITCODE -ne 0) {
   Write-Host "ISCC_FAILED exit=$LASTEXITCODE"
   exit 1
@@ -646,8 +715,9 @@ WIN_LOG="/tmp/lux_build_windows.log"
 : > "$MACOS_LOG"
 : > "$WIN_LOG"
 
-# Stage cached lux_core.exe in dist/ (gitignored, excluded from robocopy & macOS bundle)
+# Stage cached lux_core.exe & lux_win7.exe in dist/ (gitignored, excluded from robocopy & macOS bundle)
 cp -f "$WIN_CORE_CACHED_EXE" "$REPO/dist/win_lux_core.exe"
+cp -f "$WIN7_TRAY_CACHED_EXE" "$REPO/dist/win_lux_win7.exe"
 
 echo "==> Starting parallel builds: macOS ($MACOS_LOG) + Windows ($WIN_LOG)..."
 BUILD_T0=$(date +%s)
@@ -665,7 +735,7 @@ wait "$WIN_PID" || WIN_EC=$?
 MAC_PID=""
 WIN_PID=""
 
-rm -f "$REPO/dist/win_lux_core.exe"
+rm -f "$REPO/dist/win_lux_core.exe" "$REPO/dist/win_lux_win7.exe"
 BUILD_DT=$(( $(date +%s) - BUILD_T0 ))
 echo "==> Parallel builds finished in ${BUILD_DT}s (macOS=$MAC_EC, Windows=$WIN_EC)"
 

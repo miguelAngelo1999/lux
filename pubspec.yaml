@@ -85,6 +85,12 @@ dev_dependencies:
   # testWidgets' fake clock.
   path_provider_platform_interface: ^2.1.2
 
+# Pin path_provider_foundation to 2.5.1 (CocoaPod, minos 11.0) so Flutter does
+# not bundle objective_c.framework (which flutter_tools hardcodes to minos 13.0
+# and blocks launching on macOS 11 Big Sur & macOS 12 Monterey).
+dependency_overrides:
+  path_provider_foundation: 2.5.1
+
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
 

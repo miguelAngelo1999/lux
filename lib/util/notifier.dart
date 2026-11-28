@@ -35,9 +35,13 @@ class Notifier {
       macOS: initializationSettingsDarwin,
       windows: initializationSettingsWindows,
     );
-    await flutterLocalNotificationsPlugin.initialize(
-        settings: initializationSettings,
-        onDidReceiveNotificationResponse: onDidReceiveNotificationResponse);
+    try {
+      await flutterLocalNotificationsPlugin.initialize(
+          settings: initializationSettings,
+          onDidReceiveNotificationResponse: onDidReceiveNotificationResponse);
+    } catch (e) {
+      debugPrint('[Notifier] init failed (non-fatal on legacy OS): $e');
+    }
   }
 
   Future<void> show(String body, [String? payload]) async {
@@ -48,12 +52,16 @@ class Notifier {
       windows: WindowsNotificationDetails(),
     );
 
-    await flutterLocalNotificationsPlugin.show(
-        id: id++,
-        title: Platform.isMacOS ? _appName : "",
-        body: body,
-        notificationDetails: notificationDetails,
-        payload: payload);
+    try {
+      await flutterLocalNotificationsPlugin.show(
+          id: id++,
+          title: Platform.isMacOS ? _appName : "",
+          body: body,
+          notificationDetails: notificationDetails,
+          payload: payload);
+    } catch (e) {
+      debugPrint('[Notifier] show failed (non-fatal): $e');
+    }
   }
 
   void onDidReceiveNotificationResponse(

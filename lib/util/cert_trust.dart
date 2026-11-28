@@ -83,12 +83,22 @@ Future<bool> isCertInSystemStore({String? pem, String? thumbprint}) async {
 
   try {
     if (Platform.isWindows) {
+      // Try certutil.exe first — works identically on Windows 7 (PowerShell 2.0)
+      // through Windows 11 and is much faster than spawning PowerShell.
+      final cuRes = await Process.run('certutil.exe', [
+        '-verifystore',
+        'Root',
+        sha1Hex,
+      ]);
+      if (cuRes.exitCode == 0) {
+        return true;
+      }
       final res = await Process.run('powershell.exe', [
         '-NoProfile',
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        '(Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { \$_.Thumbprint -eq "$sha1Hex" }).Count',
+        '@(Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { \$_.Thumbprint -eq "$sha1Hex" }).Count',
       ]);
       if (res.exitCode == 0) {
         final count = int.tryParse((res.stdout as String).trim()) ?? 0;
@@ -169,10 +179,9 @@ if (\$pemContent.Trim().Length -gt 0) {
     }
 }
 if (Test-Path \$tmpCert) {
-    try {
+    & certutil.exe -addstore -f "Root" \$tmpCert | Out-Null
+    if (\$LASTEXITCODE -ne 0) {
         Import-Certificate -FilePath \$tmpCert -CertStoreLocation "Cert:\\LocalMachine\\Root" -ErrorAction Stop
-    } catch {
-        certutil.exe -addstore -f "Root" \$tmpCert
     }
     Remove-Item -Force \$tmpCert
 }

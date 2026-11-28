@@ -39,14 +39,16 @@ end
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
-    # Xcode 27 requires a deployment target >= 12.0; several plugins still
-    # declare 10.14/10.15. Force every Pods target (and the project) to 12.0
-    # so the build doesn't fail on each pod install regen.
+    # Xcode 27 enforces MACOSX_DEPLOYMENT_TARGET >= 12.0 at build-system check time,
+    # while -Wl,-no_fixup_chains prevents x86_64 LC_DYLD_CHAINED_FIXUPS (macOS 12+)
+    # so the resulting frameworks run cleanly on macOS 11 Big Sur as well.
     target.build_configurations.each do |config|
       config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.0'
+      config.build_settings['OTHER_LDFLAGS'] = '$(inherited) -Wl,-no_fixup_chains'
     end
   end
   installer.pods_project.build_configurations.each do |config|
     config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.0'
+    config.build_settings['OTHER_LDFLAGS'] = '$(inherited) -Wl,-no_fixup_chains'
   end
 end
