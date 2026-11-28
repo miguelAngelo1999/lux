@@ -18,6 +18,7 @@ import 'package:lux/util/window_surface.dart';
 import 'package:lux/widget/app_header_bar.dart';
 import 'package:lux/widget/app_sidebar.dart';
 import 'package:lux/widget/lux_icons.dart';
+import 'package:lux/widget/os_compat_banner.dart';
 import 'package:lux/widget/windows_service_banner.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
@@ -239,6 +240,7 @@ class _DashboardState extends State<Dashboard> with WindowListener {
                             ),
                             WindowsServiceBanner(
                                 coreManager: widget.coreManager),
+                            const OsCompatBanner(),
                             Expanded(child: buildCurrentPage()),
                           ],
                         ),

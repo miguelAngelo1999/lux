@@ -36,31 +36,23 @@ void main() {
     );
   });
 
-  // The macOS constants are per-architecture, but the bundle ships one universal
-  // binary whose digest matches neither slice. That is latent rather than
-  // theoretical: it is only survivable because the check is skipped above macOS
-  // 15, and it would fail outright on an older release.
-  test('darwin checksums cannot match a universal binary', () async {
+  // Lux ships one universal macOS core binary (arm64 + x86_64, minos 11.0),
+  // and release_all.sh writes its SHA-256 into darwinAmd64Checksum and
+  // darwinArm64Checksum so macOS 11–15 verifyCoreBinary() always passes.
+  test('darwin checksum matches the bundled universal lux_core binary',
+      () async {
     final bin = File('assets/bin/lux_core');
     if (!bin.existsSync()) {
       markTestSkipped('assets/bin/lux_core is absent');
       return;
     }
 
-    final isUniversal = await Process.run('file', [bin.path])
-        .then((r) => (r.stdout as String).contains('universal binary'));
-    if (!isUniversal) {
-      markTestSkipped('assets/bin/lux_core is not a universal binary');
-      return;
-    }
-
     final actual = await sha256OfFile(bin);
     expect(
       [darwinAmd64Checksum, darwinArm64Checksum].contains(actual),
-      isFalse,
-      reason: 'A universal binary unexpectedly matched a per-architecture '
-          'constant. If the packaging changed to ship a single slice, this test '
-          'and the comment above it are out of date.',
+      isTrue,
+      reason: 'lib/core/checksum.dart is stale against assets/bin/lux_core '
+          '(expected one of darwinAmd64Checksum/darwinArm64Checksum to equal $actual).',
     );
   });
 }

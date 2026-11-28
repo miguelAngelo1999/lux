@@ -670,6 +670,9 @@ class _HomeState extends State<Home>
     setState(() {
       isCoreReady.value = true;
     });
+    if (appState.osCompat == null) {
+      unawaited(coreManager?.refreshOsCompat());
+    }
     unawaited(_reportStartupTelemetry(appState));
     unawaited(_scanBlackboxForTelemetry());
     _eventChannelSub?.cancel();

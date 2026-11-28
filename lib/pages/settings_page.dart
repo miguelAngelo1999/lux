@@ -26,6 +26,8 @@ import 'package:lux/util/updater.dart'
 import 'package:lux/widget/backup_proxies_dialog.dart';
 import 'package:lux/widget/lux_icons.dart';
 import 'package:lux/widget/lux_scroll_edge_fade.dart';
+import 'package:lux/widget/luxwig_easter_egg_dialog.dart';
+import 'package:lux/widget/os_compat_banner.dart';
 import 'package:lux/widget/setting_tiles.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -81,6 +83,26 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   MitmTelemetry? _mitmTelemetry;
   bool _mitmBusy = false;
   bool _showAutoSplices = false;
+
+  // Undercover 7-tap version easter egg state (no UI visibility until unlocked).
+  int _versionTapCount = 0;
+  DateTime? _lastVersionTap;
+
+  void _handleVersionEasterEggTap() {
+    final now = DateTime.now();
+    if (_lastVersionTap == null ||
+        now.difference(_lastVersionTap!) > const Duration(seconds: 4)) {
+      _versionTapCount = 1;
+    } else {
+      _versionTapCount += 1;
+    }
+    _lastVersionTap = now;
+    if (_versionTapCount >= 7) {
+      _versionTapCount = 0;
+      _lastVersionTap = null;
+      showLuxWigEasterEggDialog(context, widget.coreManager);
+    }
+  }
 
   static const _categories = [
     (id: 'updates', glyph: LuxGlyph.download, label: 'Updates'),
@@ -262,7 +284,11 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
 
   // ── Rows by category ───────────────────────────────────────────────────────
 
-  List<SettingRow> _rowsFor(String categoryId, {bool advancedMode = true}) {
+  List<SettingRow> _rowsFor(
+    String categoryId, {
+    bool advancedMode = true,
+    OsCompatInfo? osCompat,
+  }) {
     final s = _setting!;
     final saving = _isSaving;
     final isTun = s.mode == ProxyMode.tun || s.mode == ProxyMode.mixed;
@@ -419,6 +445,24 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                 'elevation',
               ],
               build: (ctx) => _windowsServiceTile(ctx),
+            ),
+          if (osCompat != null && osCompat.shouldShowCompatNotice)
+            SettingRow(
+              title: 'Compatibility Mode',
+              keywords: [
+                'compatibility',
+                'legacy',
+                'os',
+                'windows 7',
+                'macos',
+                'monterey',
+                'intel',
+                'blur',
+                'launchagent',
+                'wintun',
+                'fallback',
+              ],
+              build: (ctx) => _osCompatTile(ctx, osCompat),
             ),
         ];
 
@@ -1056,14 +1100,19 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
           );
         }
 
-        return actionTile(
-          context: ctx,
-          title: 'Check for Updates',
-          subtitle: '${tl(ctx, 'Current version')} $_appVersion',
-          buttonLabel: 'Check',
-          glyph: LuxGlyph.refresh,
-          busy: _checkingUpdate,
-          onPressed: _checkingUpdate ? null : _runUpdateCheck,
+        return GestureDetector(
+          key: const Key('settings_version_easter_egg_hit'),
+          behavior: HitTestBehavior.translucent,
+          onTap: _handleVersionEasterEggTap,
+          child: actionTile(
+            context: ctx,
+            title: 'Check for Updates',
+            subtitle: '${tl(ctx, 'Current version')} $_appVersion',
+            buttonLabel: 'Check',
+            glyph: LuxGlyph.refresh,
+            busy: _checkingUpdate,
+            onPressed: _checkingUpdate ? null : _runUpdateCheck,
+          ),
         );
           },
         );
@@ -1345,6 +1394,101 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                   : const TText('Enable now'),
             )
           : LuxIcon(LuxGlyph.check, size: 16, color: tokens.emerald),
+    );
+  }
+
+  Widget _osCompatTile(BuildContext context, OsCompatInfo compat) {
+    final tokens = LuxTokens.of(context);
+    final lang =
+        context.select<AppStateModel, String>((m) => m.locale.languageCode);
+    final isAutoFallback = compat.autoAdaptedMode.isNotEmpty;
+    final accent = isAutoFallback ? tokens.amber : tokens.cobalt;
+    final reasons = compat.adaptationReasons;
+
+    return ListTile(
+      key: const Key('settings_os_compat_tile'),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      title: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          TText(
+            'Compatibility Mode',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: tokens.textPrimary,
+            ),
+          ),
+          if (compat.osName.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                border: Border.all(
+                    color: accent.withValues(alpha: 0.45), width: 0.75),
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                compat.osName,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                  color: accent,
+                ),
+              ),
+            ),
+          if (isAutoFallback)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: tokens.amber.withValues(alpha: 0.14),
+                border: Border.all(
+                    color: tokens.amber.withValues(alpha: 0.45), width: 0.75),
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                '${TranslationCache.translate('Auto-adapted', lang)}: ${compat.autoAdaptedMode}',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                  color: tokens.amber,
+                ),
+              ),
+            ),
+        ],
+      ),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 5),
+        child: reasons.isNotEmpty
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < reasons.length; i++)
+                    Padding(
+                      padding: EdgeInsets.only(top: i == 0 ? 0 : 2.5),
+                      child: Text(
+                        '• ${reasons[i]}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: tokens.textMuted,
+                        ),
+                      ),
+                    ),
+                ],
+              )
+            : Text(
+                formatOsCompatSummary(compat, lang),
+                style: TextStyle(fontSize: 11, color: tokens.textMuted),
+              ),
+      ),
+      trailing: Icon(
+        isAutoFallback ? Icons.tune_rounded : Icons.info_outline_rounded,
+        size: 16,
+        color: accent,
+      ),
     );
   }
 
@@ -2728,10 +2872,12 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
     final lang =
         context.select<AppStateModel, String>((m) => m.locale.languageCode);
     final adv = context.select<AppStateModel, bool>((m) => m.advancedMode);
+    final osCompat =
+        context.select<AppStateModel, OsCompatInfo?>((m) => m.osCompat);
     final cats = _categoriesForMode(adv);
     final sections = <Widget>[];
     for (final c in cats) {
-      final hits = _rowsFor(c.id, advancedMode: adv)
+      final hits = _rowsFor(c.id, advancedMode: adv, osCompat: osCompat)
           .where((r) => r.matches(_query, languageCode: lang))
           .toList();
       if (hits.isEmpty) continue;
@@ -2758,6 +2904,8 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
 
   Widget _groupedSettingsList() {
     final adv = context.select<AppStateModel, bool>((m) => m.advancedMode);
+    final osCompat =
+        context.select<AppStateModel, OsCompatInfo?>((m) => m.osCompat);
     final cats = _categoriesForMode(adv);
     final selectedValid =
         _selectedCategory == 'all' || cats.any((c) => c.id == _selectedCategory);
@@ -2774,7 +2922,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
             sectionHeader(context, c.label, glyph: c.glyph),
             settingCard(
               context,
-              _rowsFor(c.id, advancedMode: adv)
+              _rowsFor(c.id, advancedMode: adv, osCompat: osCompat)
                   .map((r) => r.build(context))
                   .toList(),
             ),

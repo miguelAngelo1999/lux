@@ -222,25 +222,33 @@ class _FakeEnableCoreManager extends CoreManager {
 
   @override
   Future<List<String>> getSettingInterfaces() async => const [];
+
+  @override
+  Future<MitmStatus> getMitmStatus() async => const MitmStatus();
+
+  @override
+  Future<OsCompatInfo?> getOsCompat() async => null;
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  HttpOverrides? prevOverrides;
-
   setUpAll(() async {
     installTestEnv();
-    prevOverrides = HttpOverrides.current;
-    HttpOverrides.global = null;
     await TranslationCache.load();
   });
 
-  tearDownAll(() {
-    HttpOverrides.global = prevOverrides;
-  });
-
   group('Windows startup elevation & graceful UAC-cancelled fallback', () {
+    HttpOverrides? prevOverrides;
+
+    setUpAll(() {
+      prevOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+    });
+
+    tearDownAll(() {
+      HttpOverrides.global = prevOverrides;
+    });
     late Directory tempDir;
     late File bundledCore;
     late String bundledSha;

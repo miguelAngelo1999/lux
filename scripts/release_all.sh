@@ -78,7 +78,7 @@ cleanup_on_err() {
   echo "==> [ERROR] Build failed at line $line (exit code $ec)!" >&2
   [ -n "${MAC_PID:-}" ] && kill "$MAC_PID" 2>/dev/null || true
   [ -n "${WIN_PID:-}" ] && kill "$WIN_PID" 2>/dev/null || true
-  rm -f "$REPO/dist/win_lux_core.exe" "$REPO/dist/win_lux_win7.exe" "$REPO/dist/win_build_all.ps1" 2>/dev/null || true
+  rm -f "$REPO/dist/win_lux_core.exe" "$REPO/dist/win_lux_win7.exe" "$REPO/dist/win_build_all.ps1" "$REPO/dist/win_sign_cert.pfx" 2>/dev/null || true
   if [ -f "$PUBSPEC_BACKUP" ]; then
     echo "==> Restoring original pubspec.yaml from backup..." >&2
     cp -f "$PUBSPEC_BACKUP" "$ORIG_PUBSPEC"
@@ -455,7 +455,33 @@ build_windows() {
 \$Version = "${VERSION}"
 \$Channel = "${CHANNEL}"
 \$RepoShare = "${REPO_WIN_SHARE}"
+\$WinSignEnabled = \$false
 PSEOF
+  # Optional Windows Authenticode signing hook: only inject credentials and
+  # invoke scripts/sign_windows.ps1 when LUX_WIN_SIGN_PFX is set in env.
+  if [ -n "${LUX_WIN_SIGN_PFX:-}" ]; then
+    local win_sign_pfx="$LUX_WIN_SIGN_PFX"
+    if [ -f "$LUX_WIN_SIGN_PFX" ]; then
+      if [[ "$LUX_WIN_SIGN_PFX" == "$HOME/"* ]]; then
+        local pfx_rel="${LUX_WIN_SIGN_PFX#$HOME/}"
+        win_sign_pfx="\\\\Mac\\Home\\${pfx_rel//\//\\}"
+      else
+        cp -f "$LUX_WIN_SIGN_PFX" "$REPO/dist/win_sign_cert.pfx"
+        chmod 600 "$REPO/dist/win_sign_cert.pfx"
+        win_sign_pfx="${REPO_WIN_SHARE}\\dist\\win_sign_cert.pfx"
+      fi
+    fi
+    local pfx_b64 pw_b64 ts_b64
+    pfx_b64=$(printf '%s' "$win_sign_pfx" | base64 | tr -d '\r\n')
+    pw_b64=$(printf '%s' "${LUX_WIN_SIGN_PASSWORD:-}" | base64 | tr -d '\r\n')
+    ts_b64=$(printf '%s' "${LUX_WIN_SIGN_TIMESTAMP:-}" | base64 | tr -d '\r\n')
+    cat >> "$REPO/dist/$ps_name" <<PSEOF
+\$WinSignEnabled = \$true
+\$env:LUX_WIN_SIGN_PFX = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("${pfx_b64}"))
+\$env:LUX_WIN_SIGN_PASSWORD = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("${pw_b64}"))
+if ("${ts_b64}" -ne "") { \$env:LUX_WIN_SIGN_TIMESTAMP = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("${ts_b64}")) }
+PSEOF
+  fi
   cat >> "$REPO/dist/$ps_name" <<'PSEOF'
 $ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
@@ -611,6 +637,29 @@ foreach ($n in $required) {
 }
 Write-Host "VCRT_OK"
 
+function Invoke-SignWindowsBinary {
+  param([string]$FilePath)
+  if (-not $WinSignEnabled) { return }
+  $signScript = "C:\lux-build\lux\scripts\sign_windows.ps1"
+  if (-not (Test-Path -LiteralPath $signScript)) {
+    Write-Host "SIGN_SCRIPT_MISSING: $signScript"
+    exit 1
+  }
+  Write-Host "==> [VM] Authenticode signing $FilePath..."
+  & powershell.exe -NonInteractive -NoProfile -ExecutionPolicy Bypass -File $signScript -Target $FilePath
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "SIGN_FAILED ($FilePath) exit=$LASTEXITCODE"
+    exit 1
+  }
+}
+
+# Optional Authenticode signing of embedded binaries before packaging into installer
+if ($WinSignEnabled) {
+  Invoke-SignWindowsBinary (Join-Path $rel "lux.exe")
+  Invoke-SignWindowsBinary (Join-Path $rel "data\flutter_assets\assets\bin\lux_core.exe")
+  Invoke-SignWindowsBinary $win7Dest
+}
+
 # 5. Verify & patch dist-setup.iss, then run ISCC.exe
 $issPath = "C:\lux-build\lux\dist-setup.iss"
 $c = Get-Content $issPath -Raw
@@ -671,6 +720,11 @@ if (-not (Test-Path $builtInstaller)) {
 }
 Write-Host "ISCC_OK"
 
+# Optional Authenticode signing of the built Inno Setup installer
+if ($WinSignEnabled) {
+  Invoke-SignWindowsBinary $builtInstaller
+}
+
 # 6. Copy built installer back to Mac share
 New-Item -ItemType Directory -Force -Path "$RepoShare\dist" | Out-Null
 & robocopy "C:\lux-build\dist2" "$RepoShare\dist" "lux-$Version-setup.exe" /NP /R:3 /W:5 2>$null
@@ -685,6 +739,7 @@ PSEOF
 
   local WIN_OUT="" PS_EC=0
   WIN_OUT=$(win_ps_file "$ps_name") || PS_EC=$?
+  rm -f "$REPO/dist/win_sign_cert.pfx" 2>/dev/null || true
   echo "$WIN_OUT"
 
   # Ensure no lingering vctip survives on VM

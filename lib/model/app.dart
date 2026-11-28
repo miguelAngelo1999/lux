@@ -1,5 +1,142 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lux/util/window_surface.dart';
+
+/// Host OS capabilities and automatic legacy compatibility adaptations reported
+/// by `lux_core`'s `GET /runtime-detail/compat` endpoint.
+@immutable
+class OsCompatInfo {
+  final String goos;
+  final String goarch;
+  final String osName;
+  final String osVersion;
+  final int major;
+  final int minor;
+  final int build;
+  final bool isLegacy;
+  final bool isWindows7;
+  final bool supportsUWP;
+  final bool supportsModernPS;
+  final bool disableWindowBlur;
+  final bool useLaunchAgent;
+  final String recommendedMode;
+  final String autoAdaptedMode;
+  final List<String> adaptationReasons;
+
+  const OsCompatInfo({
+    this.goos = '',
+    this.goarch = '',
+    this.osName = '',
+    this.osVersion = '',
+    this.major = 0,
+    this.minor = 0,
+    this.build = 0,
+    this.isLegacy = false,
+    this.isWindows7 = false,
+    this.supportsUWP = false,
+    this.supportsModernPS = false,
+    this.disableWindowBlur = false,
+    this.useLaunchAgent = false,
+    this.recommendedMode = '',
+    this.autoAdaptedMode = '',
+    this.adaptationReasons = const [],
+  });
+
+  /// True when legacy compatibility adaptations or a runtime mode fallback
+  /// (e.g. Wintun -> System Proxy on Windows 7) are active.
+  bool get shouldShowCompatNotice => isLegacy || autoAdaptedMode.isNotEmpty;
+
+  factory OsCompatInfo.fromJson(Map<String, dynamic> json) {
+    final rawReasons = json['adaptationReasons'];
+    final reasons = rawReasons is List
+        ? List<String>.unmodifiable(
+            rawReasons
+                .map((e) => e?.toString().trim() ?? '')
+                .where((s) => s.isNotEmpty),
+          )
+        : const <String>[];
+    return OsCompatInfo(
+      goos: json['goos'] as String? ?? '',
+      goarch: json['goarch'] as String? ?? '',
+      osName: json['osName'] as String? ?? '',
+      osVersion: json['osVersion'] as String? ?? '',
+      major: (json['major'] as num?)?.toInt() ?? 0,
+      minor: (json['minor'] as num?)?.toInt() ?? 0,
+      build: (json['build'] as num?)?.toInt() ?? 0,
+      isLegacy: json['isLegacy'] == true,
+      isWindows7: json['isWindows7'] == true,
+      supportsUWP: json['supportsUWP'] == true,
+      supportsModernPS: json['supportsModernPS'] == true,
+      disableWindowBlur: json['disableWindowBlur'] == true,
+      useLaunchAgent: json['useLaunchAgent'] == true,
+      recommendedMode: json['recommendedMode'] as String? ?? '',
+      autoAdaptedMode: json['autoAdaptedMode'] as String? ?? '',
+      adaptationReasons: reasons,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'goos': goos,
+        'goarch': goarch,
+        'osName': osName,
+        'osVersion': osVersion,
+        'major': major,
+        'minor': minor,
+        'build': build,
+        'isLegacy': isLegacy,
+        'isWindows7': isWindows7,
+        'supportsUWP': supportsUWP,
+        'supportsModernPS': supportsModernPS,
+        'disableWindowBlur': disableWindowBlur,
+        'useLaunchAgent': useLaunchAgent,
+        'recommendedMode': recommendedMode,
+        if (autoAdaptedMode.isNotEmpty) 'autoAdaptedMode': autoAdaptedMode,
+        if (adaptationReasons.isNotEmpty)
+          'adaptationReasons': adaptationReasons,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is OsCompatInfo &&
+        other.goos == goos &&
+        other.goarch == goarch &&
+        other.osName == osName &&
+        other.osVersion == osVersion &&
+        other.major == major &&
+        other.minor == minor &&
+        other.build == build &&
+        other.isLegacy == isLegacy &&
+        other.isWindows7 == isWindows7 &&
+        other.supportsUWP == supportsUWP &&
+        other.supportsModernPS == supportsModernPS &&
+        other.disableWindowBlur == disableWindowBlur &&
+        other.useLaunchAgent == useLaunchAgent &&
+        other.recommendedMode == recommendedMode &&
+        other.autoAdaptedMode == autoAdaptedMode &&
+        listEquals(other.adaptationReasons, adaptationReasons);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        goos,
+        goarch,
+        osName,
+        osVersion,
+        major,
+        minor,
+        build,
+        isLegacy,
+        isWindows7,
+        supportsUWP,
+        supportsModernPS,
+        disableWindowBlur,
+        useLaunchAgent,
+        recommendedMode,
+        autoAdaptedMode,
+        Object.hashAll(adaptationReasons),
+      );
+}
 
 class AppStateModel extends ChangeNotifier {
   late ThemeMode _theme;
@@ -58,6 +195,28 @@ class AppStateModel extends ChangeNotifier {
     if (_windowsLimitedMode == value) return;
     _windowsLimitedMode = value;
     notifyListeners();
+  }
+
+  // Legacy OS compatibility info reported by `GET /runtime-detail/compat`.
+  // Drives the dismissible Dashboard compat banner and read-only Settings row.
+  OsCompatInfo? _osCompat;
+  OsCompatInfo? get osCompat => _osCompat;
+  void updateOsCompat(OsCompatInfo? value) {
+    if (_osCompat == value) return;
+    _osCompat = value;
+    notifyListeners();
+  }
+
+  bool _osCompatBannerDismissed = false;
+  bool get osCompatBannerDismissed => _osCompatBannerDismissed;
+  set osCompatBannerDismissed(bool value) {
+    if (_osCompatBannerDismissed == value) return;
+    _osCompatBannerDismissed = value;
+    notifyListeners();
+  }
+
+  void dismissOsCompatBanner() {
+    osCompatBannerDismissed = true;
   }
 
   Locale get locale => _locale;

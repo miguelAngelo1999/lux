@@ -20,6 +20,13 @@ import 'package:lux/util/utils.dart';
 const _proxyUrl = 'http://127.0.0.1:1090';
 const _noProxy = 'localhost,127.0.0.1,::1,10.255.0.1,*.local';
 
+const _caEnvKeys = [
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'REQUESTS_CA_BUNDLE',
+  'CURL_CA_BUNDLE',
+];
+
 const _envKeys = [
   'HTTP_PROXY',
   'HTTPS_PROXY',
@@ -27,7 +34,7 @@ const _envKeys = [
   'https_proxy',
   'NO_PROXY',
   'no_proxy',
-  'NODE_EXTRA_CA_CERTS',
+  ..._caEnvKeys,
 ];
 
 /// Apply proxy env vars for the current platform. Safe to call repeatedly.
@@ -80,13 +87,10 @@ Future<void> _applyMacOS() async {
     'https_proxy': _proxyUrl,
     'NO_PROXY': _noProxy,
     'no_proxy': _noProxy,
-    if (ca != null) 'NODE_EXTRA_CA_CERTS': ca,
-    // Go helpers (Antigravity's language_server) may read SSL_CERT_FILE rather
-    // than NODE_EXTRA_CA_CERTS. Same bundle (system roots + user-trusted CAs +
-    // proxy CA). 2026-10-30: setting BOTH by hand and restarting Antigravity
-    // fixed "x509: certificate signed by unknown authority"; which of the two
-    // did it was not isolated.
-    if (ca != null) 'SSL_CERT_FILE': ca,
+    // Point Node/Electron, OpenSSL/Go, Python requests, and curl at the
+    // exported OS root bundle (system roots + user-trusted CAs + proxy/MITM CA).
+    if (ca != null)
+      for (final key in _caEnvKeys) key: ca,
   };
   for (final e in vars.entries) {
     await Process.run('launchctl', ['setenv', e.key, e.value]);
@@ -94,7 +98,7 @@ Future<void> _applyMacOS() async {
 }
 
 Future<void> _clearMacOS() async {
-  for (final k in [..._envKeys, 'SSL_CERT_FILE', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS']) {
+  for (final k in [..._envKeys, 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS']) {
     await Process.run('launchctl', ['unsetenv', k]);
   }
 }
@@ -141,7 +145,8 @@ Future<void> _applyWindows() async {
     'https_proxy': _proxyUrl,
     'NO_PROXY': _noProxy,
     'no_proxy': _noProxy,
-    if (ca != null) 'NODE_EXTRA_CA_CERTS': ca,
+    if (ca != null)
+      for (final key in _caEnvKeys) key: ca,
   };
   for (final e in vars.entries) {
     await Process.run('powershell.exe', [

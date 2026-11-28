@@ -451,6 +451,43 @@ class CoreManager {
     }
   }
 
+  /// Queries lux_core's `/runtime-detail/compat` endpoint for legacy OS
+  /// compatibility metadata and any live runtime mode adaptations (such as
+  /// Wintun auto-fallback to System Proxy mode on Windows 7).
+  ///
+  /// Returns `null` safely on older cores (404) or transient request errors.
+  Future<OsCompatInfo?> getOsCompat() async {
+    try {
+      final res = await dio.get(
+        '$baseHttpUrl/runtime-detail/compat',
+        options: Options(
+          sendTimeout: const Duration(seconds: 2),
+          receiveTimeout: const Duration(seconds: 2),
+        ),
+      );
+      if (res.data is Map<String, dynamic>) {
+        return OsCompatInfo.fromJson(res.data as Map<String, dynamic>);
+      }
+      if (res.data is Map) {
+        return OsCompatInfo.fromJson(Map<String, dynamic>.from(res.data as Map));
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fetches `/runtime-detail/compat` and stores the result on [appState].
+  /// Never throws; older cores without the endpoint leave [appState.osCompat]
+  /// untouched.
+  Future<OsCompatInfo?> refreshOsCompat() async {
+    final info = await getOsCompat();
+    if (info != null) {
+      appState.updateOsCompat(info);
+    }
+    return info;
+  }
+
   Future<void> stop() async {
     await dio.post('$baseHttpUrl/manager/stop',
         options: Options(
@@ -681,6 +718,7 @@ class CoreManager {
         _resetChannels();
         await coreProcess!.run();
         await ping();
+        await refreshOsCompat();
         coreGeneration.value++;
         onReady();
       } catch (recoveryErr) {
@@ -743,6 +781,10 @@ class CoreManager {
               sendTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 15),
             ));
+        // Refresh OS compatibility metadata so live runtime adaptations
+        // (e.g. Wintun -> System Proxy auto-fallback on Windows 7) surface
+        // immediately in the UI.
+        await refreshOsCompat();
         // The core rebuilds the bundle inside /manager/start. Node/Electron
         // apps read it only at launch, so if it changed, tell the user to
         // restart the ones already open.
@@ -1344,6 +1386,7 @@ class CoreManager {
       await _stopAndExitRunningCore();
       await coreProcess?.run();
       await ping();
+      await refreshOsCompat();
       coreGeneration.value++;
       onReady();
     } finally {
@@ -1379,6 +1422,7 @@ class CoreManager {
   Future<void> run() async {
     await coreProcess?.run();
     await ping();
+    await refreshOsCompat();
     coreGeneration.value++;
     onReady();
   }
