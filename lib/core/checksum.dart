@@ -3,13 +3,13 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 // checksum-start
- const darwinAmd64Checksum = "a953e8ab63fe944264b894d692041a2aa62793c07e1a9f61241b00d2920428bf";
- const darwinArm64Checksum = "a953e8ab63fe944264b894d692041a2aa62793c07e1a9f61241b00d2920428bf";
+ const darwinAmd64Checksum = "e5dce5957c975ba89276ec9ef8f2736638d3ae7dc21738214fd88bc51664c5bd";
+ const darwinArm64Checksum = "e5dce5957c975ba89276ec9ef8f2736638d3ae7dc21738214fd88bc51664c5bd";
 // Windows: NO checksum validation. The Inno Setup installer verifies
 // integrity before installing. A Dart-level check causes "checksum mismatch"
 // crashes on every update because the installer cannot kill lux_core.exe
 // (a SYSTEM process), leaving old lux.exe checking new lux_core.exe's hash.
- const windowsAmd64Checksum = "172463bc2692d57059c0efb644ce3d7f78034fa3794066dd4c14e0cfc5762793";
+ const windowsAmd64Checksum = "e321fce8c6eb8f6fd843c212726692f3896f37478899d46b1bc0682d39fbfb6d";
 // checksum-end
 
 Future<void> verifyCoreBinary(String filePath) async {

@@ -1,17 +1,17 @@
 {
-  "version": "1.50.144",
+  "version": "1.50.145",
   "channel": "beta",
   "notes": "feat: OS compat banner, CA env parity, optional Win signing, and hidden LuxWig lab",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "63a4d07e1f871e8001396d3138b964e8eab8b4eeed3986551eaeb203777c3dd4",
-    "size": 47283923,
-    "version": "1.50.144"
+    "sha256": "56ca852b9988dfa4f1267b7c0cffa22283b322044a84661bcb0e39561a9614c2",
+    "size": 47301098,
+    "version": "1.50.145"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "0bea86225b4d762dbe7a1ea1957d40545af8ff160534d1782adc1126bcdd9a9c",
-    "size": 45025148,
-    "version": "1.50.144"
+    "sha256": "018bc65ce9fdd8f6eb4d0f4fcd26e72c639b1a546990b98ae15c84f3a9f917e3",
+    "size": 45044503,
+    "version": "1.50.145"
   }
 }
