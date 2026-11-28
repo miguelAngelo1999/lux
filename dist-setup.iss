@@ -1,6 +1,6 @@
 ﻿[Setup]
 AppId={{80DF132E-434A-4DAB-9BC8-48A79C8383B9}
-AppVersion=1.50.142
+AppVersion=1.50.143
 AppName=Lux
 AppPublisher=igoogolx
 AppPublisherURL=https://github.com/leanflutter/flutter_distributor
@@ -9,14 +9,15 @@ AppUpdatesURL=https://github.com/leanflutter/flutter_distributor
 DefaultDirName={autopf}\lux
 DisableProgramGroupPage=yes
 OutputDir=.
-OutputBaseFilename=Lux-1.50.142-Windows-x64-Setup
+OutputBaseFilename=Lux-1.50.143-Windows-x64-Setup
 Compression=lzma2/fast
 SolidCompression=no
 SetupIconFile=assets\app_icon.ico
 WizardStyle=modern
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=6.1sp1
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
 DisableFinishedPage=yes
 CloseApplications=no
 RestartApplications=no
@@ -32,24 +33,45 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 
-Source: "C:\temp\dll\*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist restartreplace uninsrestartdelete
+Source: "C:\temp\dll\*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist restartreplace uninsrestartdelete; Check: IsWindows10OrNewer
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
-Source: "build\windows\x64\runner\Release\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace uninsrestartdelete
+; Shared Win7–Win11 core engine (stored once in the installer, zero size duplication).
+Source: "build\windows\x64\runner\Release\data\flutter_assets\assets\bin\lux_core.exe"; DestDir: "{app}\data\flutter_assets\assets\bin"; Flags: ignoreversion restartreplace uninsrestartdelete
+; Windows 10/11: full modern Flutter desktop app + VC++ runtime.
+Source: "build\windows\x64\runner\Release\\*"; Excludes: "data\flutter_assets\assets\bin\lux_core.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace uninsrestartdelete; Check: IsWindows10OrNewer
+; Windows 7/8/8.1: zero-dependency native Win32 tray shell + icon (opens built-in Web UI).
+Source: "build\windows\legacy\lux_win7.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete; Check: IsLegacyWindows
+Source: "assets\app_icon.ico"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete; Check: IsLegacyWindows
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Icons]
-Name: "{autoprograms}\\Lux"; Filename: "{app}\\lux.exe"
-Name: "{autodesktop}\\Lux"; Filename: "{app}\\lux.exe"; Tasks: desktopicon
+Name: "{autoprograms}\\Lux"; Filename: "{app}\\lux.exe"; Check: IsWindows10OrNewer
+Name: "{autodesktop}\\Lux"; Filename: "{app}\\lux.exe"; Tasks: desktopicon; Check: IsWindows10OrNewer
+Name: "{autoprograms}\\Lux"; Filename: "{app}\lux_win7.exe"; IconFilename: "{app}\app_icon.ico"; Check: IsLegacyWindows
+Name: "{autodesktop}\\Lux"; Filename: "{app}\lux_win7.exe"; IconFilename: "{app}\app_icon.ico"; Tasks: desktopicon; Check: IsLegacyWindows
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\..\Roaming\com.github.igoogolx\lux"
 ; NOTE: delete any file cautiously
 
 [Code]
+
+function IsWindows10OrNewer(): Boolean;
+var
+  Version: TWindowsVersion;
+begin
+  GetWindowsVersionEx(Version);
+  Result := (Version.Major >= 10);
+end;
+
+function IsLegacyWindows(): Boolean;
+begin
+  Result := not IsWindows10OrNewer();
+end;
 
 function IsSystemContext(): Boolean;
 var
@@ -98,6 +120,7 @@ begin
   if (BaseDir = '') or (not DirExists(BaseDir)) then
     Exit;
   ForceUnlockFile(BaseDir + '\lux.exe');
+  ForceUnlockFile(BaseDir + '\lux_win7.exe');
   ForceUnlockFile(BaseDir + '\lux_launcher.exe');
   ForceUnlockFile(BaseDir + '\admin_lux.exe');
   ForceUnlockFile(BaseDir + '\admin_lux_tray.exe');
@@ -118,11 +141,13 @@ begin
   for I := 1 to 10 do
   begin
     DeleteFile(BaseDir + '\lux.exe.old_' + IntToStr(I));
+    DeleteFile(BaseDir + '\lux_win7.exe.old_' + IntToStr(I));
     DeleteFile(BaseDir + '\lux_launcher.exe.old_' + IntToStr(I));
     DeleteFile(BaseDir + '\data\flutter_assets\assets\bin\lux_core.exe.old_' + IntToStr(I));
     DeleteFile(BaseDir + '\data\flutter_assets\assets\bin\lux_core_arm64.exe.old_' + IntToStr(I));
   end;
   DeleteFile(BaseDir + '\lux.exe.old');
+  DeleteFile(BaseDir + '\lux_win7.exe.old');
   DeleteFile(BaseDir + '\lux_launcher.exe.old');
   DeleteFile(BaseDir + '\data\flutter_assets\assets\bin\lux_core.exe.old');
   DeleteFile(BaseDir + '\data\flutter_assets\assets\bin\lux_core.exe.bak');
@@ -216,8 +241,9 @@ begin
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn LuxInstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn TestLuxApp', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
-  // Step 2: Kill lux.exe and launchers FIRST — watchdog inside lux.exe restarts lux_core if killed first!
+  // Step 2: Kill lux.exe, lux_win7.exe and launchers FIRST — watchdog restarts lux_core if killed first!
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM lux.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM lux_win7.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM lux_launcher.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM admin_lux.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM admin_lux_tray.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -229,12 +255,13 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM lux-dialog.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM lux-dialog-slim.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
-  // Step 4: Aggressive PowerShell process termination (Stop-Process + CIM/WMI)
-  // Use exact regex match to avoid accidentally matching the installer itself (e.g. Lux-Setup.exe)
+  // Step 4: PowerShell process termination compatible with BOTH Win7 PS 2.0
+  // (Get-WmiObject) and Win10/11 PS 5.1 (Get-CimInstance).
   Exec('powershell.exe',
     '-NoProfile -NonInteractive -Command "' +
-    'Stop-Process -Name lux,lux_core,lux_launcher,admin_lux,admin_lux_tray,admin_lux_tray_handler,lux-dialog,lux-dialog-slim -Force -ErrorAction SilentlyContinue; ' +
-    'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(lux|lux_core|lux_core_arm64|lux_launcher|admin_lux|admin_lux_tray|admin_lux_tray_handler|lux-dialog|lux-dialog-slim)\.exe$'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
+    'Stop-Process -Name lux,lux_win7,lux_core,lux_launcher,admin_lux,admin_lux_tray,admin_lux_tray_handler,lux-dialog,lux-dialog-slim -Force -ErrorAction SilentlyContinue; ' +
+    '$procs = if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue } else { Get-WmiObject Win32_Process -ErrorAction SilentlyContinue }; ' +
+    '$procs | Where-Object { $_.Name -match ''^(lux|lux_win7|lux_core|lux_core_arm64|lux_launcher|admin_lux|admin_lux_tray|admin_lux_tray_handler|lux-dialog|lux-dialog-slim)\.exe$'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   // Step 5: Bounded verification loop — wait up to 3s for OS handles to fully release
@@ -367,7 +394,31 @@ begin
     CleanupOldBinaries(ExpandConstant('{app}'));
     CleanupOldBinaries(ExpandConstant('{localappdata}') + '\Programs\lux');
 
-    // Delete and recreate the LuxApp task ONLY if running in real user context (not SYSTEM).
+    // Remove legacy single-purpose tasks
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxCore /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxInstall /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    DeleteFile(ExpandConstant('{app}') + '\lux_core_launcher.ps1');
+
+    if IsLegacyWindows() then
+    begin
+      // Windows 7 / 8 / 8.1: register clean per-user startup for the native
+      // Win32 tray app (lux_win7.exe) and launch it directly — no Flutter Win10
+      // DLLs, no Session-0 service/Wintun requirement.
+      Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxApp /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      if not IsSystemContext() then
+      begin
+        RegWriteStringValue(
+          HKCU,
+          'Software\Microsoft\Windows\CurrentVersion\Run',
+          'Lux',
+          '"' + ExpandConstant('{app}') + '\lux_win7.exe" --startup'
+        );
+        Exec(ExpandConstant('{app}') + '\lux_win7.exe', '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode);
+      end;
+      Exit;
+    end;
+
+    // Windows 10 / 11: Delete and recreate the LuxApp task ONLY if running in real user context (not SYSTEM).
     // If running as SYSTEM, creating a task pointing to systemprofile launches into Session 0
     // which breaks Flutter ANGLE/DirectX and crashes ucrtbase.dll.
     if not IsSystemContext() then
@@ -395,11 +446,6 @@ begin
       Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxApp /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;
 
-    // Remove legacy single-purpose tasks
-    Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxCore /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxInstall /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    DeleteFile(ExpandConstant('{app}') + '\lux_core_launcher.ps1');
-
     // Whenever the installer runs elevated (fresh elevated install or in-app
     // updater via RunAs), install/update and start LuxCoreService so the first
     // launch after install requires zero UAC prompts.
@@ -425,6 +471,7 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     KillLux(False);
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lux');
     if IsAdmin() then
     begin
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop LuxCoreService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);

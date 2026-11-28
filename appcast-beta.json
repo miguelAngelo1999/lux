@@ -1,17 +1,17 @@
 {
-  "version": "1.50.142",
+  "version": "1.50.143",
   "channel": "beta",
-  "notes": "feat: HTTPS Inspection (MITM) UI, URL rules, live Auto-Splice viewer & X-Lux-App settings",
+  "notes": "feat(compat): unified macOS 11+ universal DMG and unified Win7-Win11 dynamic installer",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "ef2cbe26618494790537b50c1e0cb169d96f5ab051d346f98d62f593742491ad",
-    "size": 47052789,
-    "version": "1.50.142"
+    "sha256": "104ce79279981a6e500fceda6aede85388ad84d99bb95895e30897e758485ac5",
+    "size": 47047814,
+    "version": "1.50.143"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "417e59038bc2467a8301ed7c469505c7d77b41a18a4de22b0763383d561b170c",
-    "size": 42766245,
-    "version": "1.50.142"
+    "sha256": "f819819a423ca2368774d39a55cad37e021aeb80bab70788bb885330f681f5f0",
+    "size": 44749022,
+    "version": "1.50.143"
   }
 }
