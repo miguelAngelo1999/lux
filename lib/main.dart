@@ -70,8 +70,24 @@ void main(List<String> args) async {
         }
         return true;
       }
+      // Transient localhost connection errors (e.g. while lux_core restarts or
+      // is temporarily unreachable) are already handled by the watchdog — never
+      // spam raw DioException/SocketException OS notification toasts.
+      final host = error.requestOptions.uri.host;
+      final isLocalCore =
+          host == '127.0.0.1' || host == 'localhost' || host == '::1' || host.isEmpty;
+      if (isLocalCore &&
+          (error.type == DioExceptionType.connectionError ||
+              error.type == DioExceptionType.connectionTimeout ||
+              error.type == DioExceptionType.receiveTimeout ||
+              error.type == DioExceptionType.sendTimeout)) {
+        debugPrint('Suppressed transient core DioException toast: $error');
+        return true;
+      }
+      notifier.show(extractErrorMessage(error));
+      return true;
     }
-    notifier.show(error.toString());
+    notifier.show(extractErrorMessage(error));
     return true;
   };
 

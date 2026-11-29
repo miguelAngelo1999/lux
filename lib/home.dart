@@ -866,11 +866,11 @@ class _HomeState extends State<Home>
     // had it running. Checks every 30 seconds.
     _watchdogTimer = Timer.periodic(const Duration(seconds: 30), (_) => _watchdog());
     // Periodic telemetry maintenance:
-    // - Scan blackbox.json for new core incidents every 5 minutes.
+    // - Scan blackbox.json + recent core/app diagnostic logs every 2 minutes.
     // - Emit one lightweight health heartbeat every 6 hours for long-running sessions.
     // - In `full` mode only, sample deduplicated routing domains every 60 seconds.
     _telemetryBlackboxTimer = Timer.periodic(
-      const Duration(minutes: 5),
+      const Duration(minutes: 2),
       (_) => unawaited(_scanBlackboxForTelemetry()),
     );
     _telemetryHeartbeatTimer = Timer.periodic(
@@ -905,7 +905,11 @@ class _HomeState extends State<Home>
       // Never probe while Lux is deliberately stopped, even if autoSwitchEnabled is ON.
       if (!active) return;
       appLog('AUTO-SWITCH', 'trigger: $reason (active=$active)');
-      await coreManager!.triggerNetSwitch(reason: reason);
+      try {
+        await coreManager!.triggerNetSwitch(reason: reason);
+      } catch (e) {
+        appLog('AUTO-SWITCH', 'triggerNetSwitch failed: $e');
+      }
     });
   }
 
@@ -920,13 +924,18 @@ class _HomeState extends State<Home>
     final backupMode = await readBackupMode();
     final backupProxyIds = await readBackupProxyIds();
     final lastId = await readLastUserProxyId();
-    await coreManager!.setNetSwitchEnabled(enabled);
-    await coreManager!.syncNetSwitchConfig(
-      lastId,
-      stayConnected: stayConnected,
-      backupMode: backupMode,
-      backupProxyIds: backupProxyIds,
-    );
+    try {
+      await coreManager!.setNetSwitchEnabled(enabled);
+      await coreManager!.syncNetSwitchConfig(
+        lastId,
+        stayConnected: stayConnected,
+        backupMode: backupMode,
+        backupProxyIds: backupProxyIds,
+      );
+    } catch (e) {
+      appLog('AUTO-SWITCH', 'startup config sync failed: $e');
+      return;
+    }
     try {
       final status = await coreManager!.getNetSwitchStatus();
       if (mounted) {
@@ -1071,7 +1080,9 @@ class _HomeState extends State<Home>
       homeDir,
       readWatermark: readLastBlackboxTelemetryAt,
       writeWatermark: writeLastBlackboxTelemetryAt,
+      initialLookback: const Duration(hours: 6),
     );
+    await telem.forwardRecentDiagnosticLogs(homeDir);
   }
 
   Future<void> _emitTelemetryHeartbeat() async {
@@ -1275,7 +1286,12 @@ class _HomeState extends State<Home>
     } else if (key.startsWith('proxy_select_')) {
       // Switch to selected proxy
       final proxyId = key.replaceFirst('proxy_select_', '');
-      await coreManager?.selectProxy(proxyId);
+      try {
+        await coreManager?.selectProxy(proxyId);
+      } catch (e) {
+        appLog('CORE', 'tray proxy select failed: $e');
+        notifier.show(extractErrorMessage(e));
+      }
       _refreshTray();
     } else if (key.startsWith('proxy_edit_')) {
       // Show native Swift floating panel near menubar

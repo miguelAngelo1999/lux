@@ -190,6 +190,7 @@ final _buffer = <Map<String, dynamic>>[];
 final _crashSeen = <String, DateTime>{};
 final _connAggs = <String, _ConnAgg>{};
 final _connReportedAt = <String, DateTime>{};
+final _diagLogSeen = <String>{};
 
 /// Whether an endpoint is configured. Without one the UI should say so rather
 /// than implying data is being sent.
@@ -274,6 +275,7 @@ Future<void> setTelemetryLevel(
     _buffer.clear();
     _connAggs.clear();
     _connReportedAt.clear();
+    _diagLogSeen.clear();
     _flushTimer?.cancel();
     _initialised = false;
     _publishBufferedCount();
@@ -394,12 +396,15 @@ void telemetryBlackboxEvent(String type, String message,
 /// Scan `<homeDir>/blackbox.json` for new incident entries since the stored
 /// watermark and enqueue them via [telemetryBlackboxEvent].
 ///
-/// On the very first run (no watermark persisted yet), sets the watermark to
-/// the latest timestamp in the file without replaying historical incidents.
+/// On the very first run (no watermark persisted yet), if [initialLookback] is
+/// [Duration.zero] (default), sets the watermark to the latest timestamp without
+/// replaying historical incidents. When [initialLookback] > 0 (e.g. runtime opt-in
+/// right after hitting a bug), forwards recent incidents within that window.
 Future<int> forwardBlackboxIncidents(
   String homeDir, {
   required Future<String?> Function() readWatermark,
   required Future<void> Function(String) writeWatermark,
+  Duration initialLookback = Duration.zero,
 }) async {
   if (_level == TelemetryLevel.off || !_initialised || homeDir.isEmpty) {
     return 0;
@@ -428,20 +433,24 @@ Future<int> forwardBlackboxIncidents(
     }
 
     final storedWatermarkStr = await readWatermark();
+    DateTime? watermark;
     if (storedWatermarkStr == null || storedWatermarkStr.isEmpty) {
-      // Seed watermark without replaying months of past blackbox history.
-      await writeWatermark(
-        latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
-      );
-      return 0;
-    }
-
-    final watermark = DateTime.tryParse(storedWatermarkStr);
-    if (watermark == null) {
-      await writeWatermark(
-        latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
-      );
-      return 0;
+      if (initialLookback <= Duration.zero) {
+        // Seed watermark without replaying months of past blackbox history.
+        await writeWatermark(
+          latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
+        );
+        return 0;
+      }
+      watermark = DateTime.now().toUtc().subtract(initialLookback);
+    } else {
+      watermark = DateTime.tryParse(storedWatermarkStr);
+      if (watermark == null) {
+        await writeWatermark(
+          latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
+        );
+        return 0;
+      }
     }
 
     final incidents = <Map<String, dynamic>>[];
@@ -463,6 +472,10 @@ Future<int> forwardBlackboxIncidents(
         latestTime != null &&
         latestTime.isAfter(watermark)) {
       await writeWatermark(latestRawTime);
+    } else if (storedWatermarkStr == null || storedWatermarkStr.isEmpty) {
+      await writeWatermark(
+        latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
+      );
     }
 
     if (incidents.isEmpty) return 0;
@@ -484,6 +497,131 @@ Future<int> forwardBlackboxIncidents(
     appLog('TELEM', 'blackbox scan skipped: $e');
     return 0;
   }
+}
+
+/// Tail `flutter_app.log` and `logs/core.log` for recent error/warning lines
+/// (e.g. watchdog restarts, core connection refusals, PAC timeouts, 403/407)
+/// and enqueue deduplicated, redacted diagnostic events so bugs reported right
+/// after enabling telemetry are immediately visible.
+Future<int> forwardRecentDiagnosticLogs(
+  String homeDir, {
+  Duration lookback = const Duration(minutes: 45),
+  int maxLines = 15,
+}) async {
+  if (_level == TelemetryLevel.off || !_initialised || homeDir.isEmpty) {
+    return 0;
+  }
+
+  final sep = Platform.pathSeparator;
+  final cutoff = DateTime.now().toUtc().subtract(lookback);
+  final candidates = <(String cat, String path, bool isCoreJson)>[
+    ('app-log', '$homeDir${sep}logs${sep}flutter_app.log', false),
+    ('app-log', '$homeDir${sep}flutter_app.log', false),
+    ('core-log', '$homeDir${sep}logs${sep}core.log', true),
+  ];
+
+  final collected = <({String cat, String ts, String msg})>[];
+
+  for (final entry in candidates) {
+    final file = File(entry.$2);
+    if (!await file.exists()) continue;
+    try {
+      final len = await file.length();
+      if (len <= 0) continue;
+      // Read at most the trailing 64 KiB so huge logs never allocate much RAM.
+      final start = len > 65536 ? len - 65536 : 0;
+      final raf = await file.open();
+      List<int> bytes;
+      try {
+        await raf.setPosition(start);
+        bytes = await raf.read(len - start);
+      } finally {
+        await raf.close();
+      }
+      final text = utf8.decode(bytes, allowMalformed: true);
+      final lines = text.split('\n');
+      for (final rawLine in lines) {
+        final line = rawLine.trim();
+        if (line.isEmpty) continue;
+
+        String? tsIso;
+        String? msg;
+        if (entry.$3) {
+          // core.log is JSON-lines: {"level":"warning","msg":"...","time":"..."}
+          if (!line.startsWith('{')) continue;
+          try {
+            final obj = jsonDecode(line);
+            if (obj is! Map) continue;
+            final lvl = (obj['level'] ?? '').toString().toLowerCase();
+            final m = (obj['msg'] ?? '').toString();
+            final isDiag = lvl == 'error' ||
+                lvl == 'fatal' ||
+                lvl == 'panic' ||
+                (lvl == 'warning' &&
+                    (m.contains('[pac') ||
+                        m.contains('PAC') ||
+                        m.contains('WFP') ||
+                        m.contains('DENY') ||
+                        m.contains('407') ||
+                        m.contains('403') ||
+                        m.contains('fail')));
+            if (!isDiag || m.isEmpty) continue;
+            final parsed = DateTime.tryParse((obj['time'] ?? '').toString());
+            if (parsed != null && parsed.toUtc().isBefore(cutoff)) continue;
+            tsIso = (parsed ?? DateTime.now()).toUtc().toIso8601String();
+            msg = '[$lvl] $m';
+          } catch (_) {
+            continue;
+          }
+        } else {
+          // flutter_app.log: "2026-11-29T15:26:20.203027 [TELEM] ..."
+          final spaceIdx = line.indexOf(' ');
+          if (spaceIdx <= 0) continue;
+          final tsStr = line.substring(0, spaceIdx);
+          final body = line.substring(spaceIdx + 1).trim();
+          final parsed = DateTime.tryParse(tsStr);
+          if (parsed != null && parsed.toUtc().isBefore(cutoff)) continue;
+          final lower = body.toLowerCase();
+          final isDiag = lower.contains('failed') ||
+              lower.contains('error') ||
+              lower.contains('unreachable') ||
+              lower.contains('refused') ||
+              lower.contains('recusou') ||
+              lower.contains('dioexception') ||
+              lower.contains('stopped unexpectedly') ||
+              lower.contains('gave-up') ||
+              lower.contains('watchdog');
+          // Skip telemetry's own routine flush messages to avoid feedback loops.
+          if (!isDiag || body.startsWith('[TELEM]')) continue;
+          tsIso = (parsed ?? DateTime.now()).toUtc().toIso8601String();
+          msg = body;
+        }
+
+        final sig = '${entry.$1}|$tsIso|$msg';
+        if (_diagLogSeen.contains(sig)) continue;
+        _diagLogSeen.add(sig);
+        if (_diagLogSeen.length > 512) {
+          _diagLogSeen.remove(_diagLogSeen.first);
+        }
+        collected.add((cat: entry.$1, ts: tsIso, msg: msg));
+      }
+    } catch (_) {}
+  }
+
+  if (collected.isEmpty) return 0;
+  final toSend = collected.length > maxLines
+      ? collected.sublist(collected.length - maxLines)
+      : collected;
+  for (final item in toSend) {
+    _enqueue(
+      event: 'diag',
+      cat: item.cat,
+      msg: item.msg,
+      timestamp: item.ts,
+    );
+  }
+  unawaited(_flush());
+  return toSend.length;
 }
 
 /// Immediately send a single test event to verify end-to-end delivery from
@@ -619,6 +757,7 @@ Future<TelemetryPostResult> _flush({bool forceReturnResult = false}) async {
       'uuid': _uuid,
       'version': _version,
       'os': _osVersion,
+      'macos': _osVersion,
       'events': batch,
     });
 
@@ -645,9 +784,10 @@ Future<TelemetryPostResult> _flush({bool forceReturnResult = false}) async {
     }
 
     _consecutiveFailures++;
-    // Re-queue once on transient failure (e.g. brief wake/network hiccup);
-    // drop after 2 consecutive failures so offline buffers never loop forever.
-    if (_consecutiveFailures < 2 && _level != TelemetryLevel.off) {
+    // Always retain failed batches up to _hardCap (keeping newest events) so
+    // crashes/errors recorded while lux_core or the network is offline are
+    // delivered as soon as connectivity returns instead of being dropped.
+    if (_level != TelemetryLevel.off) {
       _buffer.insertAll(0, batch);
       if (_buffer.length > _hardCap) {
         _buffer.removeRange(0, _buffer.length - _hardCap);
@@ -673,7 +813,8 @@ Future<TelemetryPostResult> _flush({bool forceReturnResult = false}) async {
 }
 
 /// Delivers [payload] via Lux's local HTTP proxy first (so corporate networks
-/// where direct internet is blocked still deliver), falling back to `DIRECT`.
+/// where direct internet is blocked still deliver), then falls back to any
+/// OS/environment proxy, and finally `DIRECT`.
 Future<TelemetryPostResult> _deliverPayload(String payload) async {
   final proxyAttempt = await _postOnce(
     payload,
@@ -682,6 +823,18 @@ Future<TelemetryPostResult> _deliverPayload(String payload) async {
     timeout: const Duration(seconds: 12),
   );
   if (proxyAttempt.ok) return proxyAttempt;
+
+  final uri = Uri.parse(_telemetryUrl);
+  final envProxy = HttpClient.findProxyFromEnvironment(uri);
+  if (envProxy.trim().toUpperCase() != 'DIRECT') {
+    final envAttempt = await _postOnce(
+      payload,
+      findProxy: (_) => envProxy,
+      routeLabel: 'sysproxy',
+      timeout: const Duration(seconds: 10),
+    );
+    if (envAttempt.ok) return envAttempt;
+  }
 
   final directAttempt = await _postOnce(
     payload,
@@ -935,6 +1088,7 @@ void resetTelemetryForTest() {
   _crashSeen.clear();
   _connAggs.clear();
   _connReportedAt.clear();
+  _diagLogSeen.clear();
   telemetryPostOverride = null;
   telemetryStatsNotifier.value = const TelemetryStats();
 }

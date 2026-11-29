@@ -13,6 +13,7 @@ import 'package:lux/model/app.dart';
 import 'package:lux/theme.dart';
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/telemetry.dart' as telem;
+import 'package:lux/util/utils.dart' show getHomeDir;
 import 'package:lux/util/updater.dart'
     show
         checkForUpdate,
@@ -2408,6 +2409,59 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
     );
   }
 
+  Future<void> _sendOptInDiagnostics() async {
+    try {
+      final mgr = widget.coreManager;
+      final connected = await mgr.getIsStarted().catchError((_) => false);
+      final elevated = await mgr.isCoreAdmin().catchError((_) => false);
+      String modeStr = 'unknown';
+      try {
+        final s = await mgr.getSetting();
+        telem.setTelemetryProxyPort(s.localServerPort);
+        modeStr = s.mode == ProxyMode.tun
+            ? 'tun'
+            : s.mode == ProxyMode.system
+                ? 'system'
+                : 'mixed';
+      } catch (_) {}
+      String proxyKind = 'none';
+      try {
+        final list = await mgr.getProxyList();
+        final sel = list.proxies.where((p) => p.id == list.id).firstOrNull;
+        if (sel != null) {
+          final hasPac = (sel.pacUrl ?? '').trim().isNotEmpty;
+          final hasServer = (sel.server ?? '').trim().isNotEmpty;
+          proxyKind = hasPac
+              ? (hasServer ? 'pac+server' : 'pac-only')
+              : (hasServer ? 'fixed-${sel.type}' : sel.type);
+        }
+      } catch (_) {}
+
+      telem.telemetryOp(
+        'diagnostic-snapshot',
+        'opt-in connected=$connected mode=$modeStr elevated=$elevated proxyKind=$proxyKind',
+        extra: {
+          'connected': connected,
+          'mode': modeStr,
+          'elevated': elevated,
+          'proxyKind': proxyKind,
+          if (Platform.isWindows)
+            'limited': mgr.appState.windowsLimitedMode,
+        },
+      );
+
+      final dir = await getHomeDir();
+      await telem.forwardBlackboxIncidents(
+        dir,
+        readWatermark: readLastBlackboxTelemetryAt,
+        writeWatermark: writeLastBlackboxTelemetryAt,
+        initialLookback: const Duration(hours: 6),
+      );
+      await telem.forwardRecentDiagnosticLogs(dir);
+      await telem.flushTelemetry();
+    } catch (_) {}
+  }
+
   Widget _telemetryTile(BuildContext context) {
     final tokens = LuxTokens.of(context);
     return Column(
@@ -2429,6 +2483,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
             telem.TelemetryLevel.full => 'Full',
           },
           onChanged: (v) async {
+            final wasOff = _telemetryLevel == telem.TelemetryLevel.off;
             await writeTelemetryLevel(telem.telemetryLevelToString(v));
             final uuid = v == telem.TelemetryLevel.off
                 ? _telemetryUuid
@@ -2439,6 +2494,9 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                 _telemetryLevel = v;
                 _telemetryUuid = uuid;
               });
+            }
+            if (v != telem.TelemetryLevel.off && wasOff) {
+              unawaited(_sendOptInDiagnostics());
             }
           },
         ),

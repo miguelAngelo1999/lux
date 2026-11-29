@@ -79,17 +79,23 @@ class _State extends State<AppHeaderBar> with WindowListener {
   }
 
   Future<void> refreshCurProxyInfo() async {
-    final value = await widget.coreManager.getCurProxyInfo();
-    setState(() {
-      widget.onCurProxyInfoChange(value);
-    });
+    try {
+      final value = await widget.coreManager.getCurProxyInfo();
+      if (!mounted) return;
+      setState(() {
+        widget.onCurProxyInfoChange(value);
+      });
+    } catch (_) {}
   }
 
   Future<void> refreshRuleList() async {
-    final value = await widget.coreManager.getRuleList();
-    setState(() {
-      ruleList = value;
-    });
+    try {
+      final value = await widget.coreManager.getRuleList();
+      if (!mounted) return;
+      setState(() {
+        ruleList = value;
+      });
+    } catch (_) {}
   }
 
   void onSwitchChanged(bool value) async {
@@ -284,7 +290,7 @@ class _State extends State<AppHeaderBar> with WindowListener {
     // drops or on startup before auto-connect kicks in.
     _statusPollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!mounted) return;
-      if (!isLoadingSwitch) {
+      if (!isLoadingSwitch && !widget.coreManager.isRestartingCore) {
         refreshIsStarted();
         refreshCurProxyInfo();
       }

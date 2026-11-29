@@ -112,14 +112,29 @@ String extractErrorMessage(dynamic e) {
   if (e is DioException) {
     final data = e.response?.data;
     if (data is Map) {
-      if (data['message'] != null && data['message'].toString().trim().isNotEmpty) {
+      if (data['message'] != null &&
+          data['message'].toString().trim().isNotEmpty) {
         return data['message'].toString().trim();
       }
-      if (data['error'] != null && data['error'].toString().trim().isNotEmpty) {
+      if (data['error'] != null &&
+          data['error'].toString().trim().isNotEmpty) {
         return data['error'].toString().trim();
       }
     } else if (data is String && data.trim().isNotEmpty) {
       return data.trim();
+    }
+    switch (e.type) {
+      case DioExceptionType.connectionError:
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+        final host = e.requestOptions.uri.host;
+        if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
+          return 'Lux background engine is reconnecting. Please try again in a moment.';
+        }
+        return 'Connection error while contacting server.';
+      default:
+        break;
     }
     if (e.message != null && e.message!.trim().isNotEmpty) {
       return e.message!.trim();

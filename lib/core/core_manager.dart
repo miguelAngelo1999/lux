@@ -800,6 +800,8 @@ class CoreManager {
         // do not have, or when the user already skipped it this session.
         unawaited(checkCertTrustOnConnect());
         telem.telemetryOp('connect', 'tunnel started');
+        // Flush any crash/error telemetry buffered while core was offline.
+        unawaited(telem.flushTelemetry());
         return; // success
       } on DioException catch (e) {
         final status = e.response?.statusCode;

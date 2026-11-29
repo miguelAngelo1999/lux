@@ -22,7 +22,9 @@ import 'package:window_manager/window_manager.dart';
 import '../core/core_config.dart';
 import '../core/core_manager.dart';
 import '../error.dart';
+import '../util/app_log.dart';
 import '../util/cert_trust.dart';
+import '../util/utils.dart';
 
 class ProxiesPage extends StatefulWidget {
   final CoreManager coreManager;
@@ -241,26 +243,30 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
   }
 
   Future<void> refreshProxyList() async {
-    final proxyList = await widget.coreManager.getProxyList();
-    final subscriptionListValue =
-        await widget.coreManager.getSubscriptionList();
-    if (!mounted) return;
-    setState(() {
-      subscriptionList = subscriptionListValue.value;
-      proxyListGroup = ProxyListGroup(
-          allProxies: proxyList.proxies,
-          subscriptions: subscriptionList,
-          selectedId: proxyList.id);
+    try {
+      final proxyList = await widget.coreManager.getProxyList();
+      final subscriptionListValue =
+          await widget.coreManager.getSubscriptionList();
+      if (!mounted) return;
+      setState(() {
+        subscriptionList = subscriptionListValue.value;
+        proxyListGroup = ProxyListGroup(
+            allProxies: proxyList.proxies,
+            subscriptions: subscriptionList,
+            selectedId: proxyList.id);
 
-      for (var group in proxyListGroup.groups) {
-        var key = group.id;
-        if (!isCollapsedMap.containsKey(key)) {
-          isCollapsedMap[key] = true;
+        for (var group in proxyListGroup.groups) {
+          var key = group.id;
+          if (!isCollapsedMap.containsKey(key)) {
+            isCollapsedMap[key] = true;
+          }
         }
-      }
-    });
-    Provider.of<AppStateModel>(context, listen: false)
-        .updateSelectedProxyId(proxyListGroup.selectedId);
+      });
+      Provider.of<AppStateModel>(context, listen: false)
+          .updateSelectedProxyId(proxyListGroup.selectedId);
+    } catch (e) {
+      appLog('UI', 'refreshProxyList failed: $e');
+    }
   }
 
   Future<void> refreshData() async {
@@ -274,6 +280,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
     try {
       setState(() => isLoadingProxyRadio = true);
       await widget.coreManager.selectProxy(id);
+      if (!mounted) return;
       setState(() {
         proxyListGroup.selectedId = id;
         Provider.of<AppStateModel>(context, listen: false)
@@ -291,9 +298,20 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
           ? proxy.name
           : '${proxy.server ?? ''}:${proxy.port ?? ''}';
       await writeLastUserProxyId(id);
-      await widget.coreManager.notifyManualSelect(id, name);
+      try {
+        await widget.coreManager.notifyManualSelect(id, name);
+      } catch (e) {
+        appLog('AUTO-SWITCH', 'notifyManualSelect failed: $e');
+      }
+    } catch (e) {
+      appLog('CORE', 'handleSelectProxy($id) failed: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(extractErrorMessage(e))),
+        );
+      }
     } finally {
-      setState(() => isLoadingProxyRadio = false);
+      if (mounted) setState(() => isLoadingProxyRadio = false);
     }
   }
 

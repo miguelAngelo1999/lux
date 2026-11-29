@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lux/util/telemetry.dart';
+import 'package:lux/util/utils.dart';
 
 void main() {
   setUp(() {
@@ -267,5 +269,142 @@ void main() {
     expect(telemetryStatsNotifier.value.sentCount, 1);
     expect(telemetryStatsNotifier.value.bufferedCount, 0);
     expect(telemetryStatsNotifier.value.lastError, isNull);
+  });
+
+  test('offline failures retain events across multiple retries and populate macos/os column',
+      () async {
+    var attempts = 0;
+    final payloads = <Map<String, dynamic>>[];
+    telemetryPostOverride = (raw) async {
+      attempts++;
+      if (attempts <= 3) {
+        return (
+          ok: false,
+          statusCode: null,
+          route: 'proxy+direct',
+          error: 'SocketException: offline',
+        );
+      }
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+
+    await initTelemetry(
+      uuid: 'u-persist',
+      level: TelemetryLevel.ops,
+      versionOverride: '1.50.146',
+      osVersionOverride: 'windows 11',
+    );
+    telemetryOp('connect', 'buffered during outage');
+
+    for (var i = 0; i < 3; i++) {
+      await flushTelemetry();
+      expect(telemetryStatsNotifier.value.bufferedCount, 1);
+      expect(telemetryStatsNotifier.value.sentCount, 0);
+    }
+
+    await flushTelemetry();
+    expect(telemetryStatsNotifier.value.sentCount, 1);
+    expect(telemetryStatsNotifier.value.bufferedCount, 0);
+    expect(payloads, hasLength(1));
+    expect(payloads.single['os'], 'windows 11');
+    expect(payloads.single['macos'], 'windows 11');
+  });
+
+  test('forwardBlackboxIncidents with initialLookback forwards recent incidents on opt-in',
+      () async {
+    final payloads = <Map<String, dynamic>>[];
+    telemetryPostOverride = (raw) async {
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+
+    await initTelemetry(
+      uuid: 'u-optin',
+      level: TelemetryLevel.full,
+      versionOverride: '1.50.146',
+      osVersionOverride: 'windows 11',
+    );
+
+    final tmpDir = await Directory.systemTemp.createTemp('lux_telem_optin_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+    final recentTs =
+        DateTime.now().toUtc().subtract(const Duration(minutes: 5)).toIso8601String();
+    await File('${tmpDir.path}/blackbox.json').writeAsString(jsonEncode([
+      {
+        'time': recentTs,
+        'type': 'pac-eval-timeout',
+        'message': 'PAC eval timed out for proxy p1',
+      },
+    ]));
+
+    String? watermark;
+    final count = await forwardBlackboxIncidents(
+      tmpDir.path,
+      readWatermark: () async => watermark,
+      writeWatermark: (v) async => watermark = v,
+      initialLookback: const Duration(hours: 6),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(count, 1);
+    expect(watermark, recentTs);
+    expect(payloads, hasLength(1));
+    final ev = (payloads.single['events'] as List).single as Map;
+    expect(ev['cat'], 'pac-eval-timeout');
+  });
+
+  test('forwardRecentDiagnosticLogs forwards redacted core/app errors and deduplicates',
+      () async {
+    final payloads = <Map<String, dynamic>>[];
+    telemetryPostOverride = (raw) async {
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+
+    await initTelemetry(
+      uuid: 'u-diag',
+      level: TelemetryLevel.full,
+      versionOverride: '1.50.146',
+      osVersionOverride: 'windows 11',
+    );
+
+    final tmpDir = await Directory.systemTemp.createTemp('lux_telem_diag_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+    final logsDir = Directory('${tmpDir.path}/logs');
+    await logsDir.create(recursive: true);
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await File('${logsDir.path}/flutter_app.log').writeAsString(
+      '$nowIso [WATCHDOG] core unreachable (SocketException: refused token=mysecret)\n'
+      '$nowIso [TELEM] flush failed (should be skipped)\n',
+    );
+    await File('${logsDir.path}/core.log').writeAsString(
+      '${jsonEncode({'level': 'warning', 'msg': '[pac] eval timeout for lh3.googleusercontent.com', 'time': nowIso})}\n'
+      '${jsonEncode({'level': 'info', 'msg': 'normal info ignored', 'time': nowIso})}\n',
+    );
+
+    final first = await forwardRecentDiagnosticLogs(tmpDir.path);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(first, 2);
+    expect(payloads, hasLength(1));
+    final events = (payloads.single['events'] as List).cast<Map<String, dynamic>>();
+    expect(events.map((e) => e['cat']), containsAll(['app-log', 'core-log']));
+    final appEv = events.firstWhere((e) => e['cat'] == 'app-log');
+    expect(appEv['msg'], isNot(contains('mysecret')));
+
+    // Second scan must not re-send identical lines.
+    final second = await forwardRecentDiagnosticLogs(tmpDir.path);
+    expect(second, 0);
+  });
+
+  test('extractErrorMessage formats localhost DioException connectionError cleanly', () {
+    final err = DioException.connectionError(
+      requestOptions: RequestOptions(path: 'http://127.0.0.1:8001/proxies/cur-proxy'),
+      reason: 'SocketException: O computador remoto recusou a conexão de rede',
+    );
+    final msg = extractErrorMessage(err);
+    expect(msg, isNot(contains('DioException')));
+    expect(msg, isNot(contains('SocketException')));
+    expect(msg, contains('reconnecting'));
   });
 }
