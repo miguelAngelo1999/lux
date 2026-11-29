@@ -153,7 +153,7 @@ jobs:
       - name: Install Inno Setup 6.2.2 if needed
         run: |
           if (-not (Test-Path "C:\inno-6.2.2\ISCC.exe")) {
-            $url = "https://files.jrsoftware.org/is/6/innosetup-6.2.2.exe"
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_2_2/innosetup-6.2.2.exe"
             $setupExe = "$env:TEMP\innosetup-6.2.2.exe"
             Invoke-WebRequest -Uri $url -OutFile $setupExe
             $p = Start-Process -FilePath $setupExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=C:\inno-6.2.2" -Wait -PassThru
