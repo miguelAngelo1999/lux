@@ -1,17 +1,17 @@
 {
-  "version": "1.50.146",
+  "version": "1.50.147",
   "channel": "beta",
-  "notes": "fix: Liquid Glass context menus, DioException toast suppression, ARM64 installer, and telemetry reliability",
+  "notes": "perf(release): 5x faster incremental Windows builds and strip macOS lux_core from Windows installer",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "1a8248b0c53a2f33dc43f0b4ebeb91836a309941eaa7e9d785fcb414205d33ec",
-    "size": 47356009,
-    "version": "1.50.146"
+    "sha256": "a1952b4be380a80b2b9ee4d2b205f223f776a5bcd55f8e895be60607ac5182c8",
+    "size": 47378783,
+    "version": "1.50.147"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "f61959daac2346ae3f6d0affb39af48290fc86fd72ae80c5d498b777bf42a6fd",
-    "size": 45076438,
-    "version": "1.50.146"
+    "sha256": "4a1bfb4c90e8d29cd846bbcf6f9ea3131ad7750f1b2ca9434360c66b67cb6162",
+    "size": 26566389,
+    "version": "1.50.147"
   }
 }
