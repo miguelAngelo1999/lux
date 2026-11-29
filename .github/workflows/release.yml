@@ -1,0 +1,578 @@
+name: Release Lux (macOS + Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - none
+      channel:
+        description: "Release channel"
+        required: true
+        default: "beta"
+        type: choice
+        options:
+          - beta
+          - stable
+      branch:
+        description: "Lux branch to build and publish"
+        required: true
+        default: "rebuild/clean-base"
+        type: string
+      itun_ref:
+        description: "itun2socks branch/tag for Go core"
+        required: true
+        default: "rebuild/clean-base"
+        type: string
+      dry_run:
+        description: "Build & audit only (skip Google Drive, here.now, and git commit)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  prepare-cores:
+    name: Prepare Version & Go Cores
+    runs-on: macos-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      mac_hash: ${{ steps.build-cores.outputs.mac_hash }}
+      win_hash: ${{ steps.build-cores.outputs.win_hash }}
+    steps:
+      - name: Checkout lux
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          path: lux
+
+      - name: Checkout itun2socks
+        uses: actions/checkout@v4
+        with:
+          repository: miguelAngelo1999/itun2socks
+          ref: ${{ inputs.itun_ref }}
+          path: itun2socks
+
+      - name: Compute version and render ISS
+        id: meta
+        working-directory: lux
+        run: |
+          CURRENT=$(grep "^version:" pubspec.yaml | sed 's/version: //' | cut -d'+' -f1 | tr -d '[:space:]')
+          BUMP="${{ inputs.bump }}"
+          CHANNEL="${{ inputs.channel }}"
+          VERSION=$(python3 - "$CURRENT" "$BUMP" <<'PY'
+          import sys
+          cur, bump = sys.argv[1], sys.argv[2]
+          v = [int(x) for x in cur.split('.')]
+          if bump == 'major':
+              v = [v[0] + 1, 0, 0]
+          elif bump == 'minor':
+              v = [v[0], v[1] + 1, 0]
+          elif bump == 'none':
+              pass
+          else:
+              v = [v[0], v[1], v[2] + 1]
+          print('.'.join(str(x) for x in v))
+          PY
+          )
+          echo "Version: $CURRENT -> $VERSION (channel=$CHANNEL)"
+          if [ "$BUMP" != "none" ]; then
+            sed -i '' "s/^version: .*/version: ${VERSION}+1/" pubspec.yaml
+          fi
+          python3 render_iss.py "$VERSION"
+          python3 - "$CHANNEL" <<'PY'
+          import re, sys
+          chan = sys.argv[1]
+          with open('dist-setup.iss', encoding='utf-8-sig') as f:
+              c = f.read()
+          comp, solid = ('lzma2/fast', 'no') if chan == 'beta' else ('lzma', 'yes')
+          c = re.sub(r'(?m)^Compression=.*$', f'Compression={comp}', c)
+          c = re.sub(r'(?m)^SolidCompression=.*$', f'SolidCompression={solid}', c)
+          with open('dist-setup.iss', 'w', encoding='utf-8-sig') as f:
+              f.write(c)
+          PY
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go 1.26.4
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.4"
+
+      - name: Cache patched legacy Go 1.26 toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/go-legacy-1.26
+          key: go-legacy-1.26-v1-${{ hashFiles('lux/scripts/setup_legacy_go.sh') }}
+
+      - name: Build Win7-11 + macOS 11+ Go cores
+        id: build-cores
+        run: |
+          bash lux/scripts/setup_legacy_go.sh
+          LEGACY_GO="$HOME/go-legacy-1.26/bin/go"
+          [ -x "$LEGACY_GO" ] || { echo "Missing $LEGACY_GO"; exit 1; }
+
+          STAGE="$PWD/_stage"
+          mkdir -p "$STAGE"
+
+          (
+            cd itun2socks
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$LEGACY_GO" build -tags with_gvisor -ldflags="-s -w" -trimpath -o "$STAGE/lux_core.exe" .
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "$LEGACY_GO" build -ldflags="-s -w -H=windowsgui" -trimpath -o "$STAGE/lux_win7.exe" ./cmd/lux_win7
+            CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$LEGACY_GO" build -tags with_gvisor -ldflags="-s -w" -trimpath -o "$STAGE/lux_core_arm64" .
+            CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$LEGACY_GO" build -tags with_gvisor -ldflags="-s -w" -trimpath -o "$STAGE/lux_core_amd64" .
+            lipo -create -output "$STAGE/lux_core" "$STAGE/lux_core_arm64" "$STAGE/lux_core_amd64"
+            rm -f "$STAGE/lux_core_arm64" "$STAGE/lux_core_amd64"
+          )
+
+          MAC_HASH=$(shasum -a 256 "$STAGE/lux_core" | awk '{print $1}')
+          WIN_HASH=$(shasum -a 256 "$STAGE/lux_core.exe" | awk '{print $1}')
+          echo "MAC_HASH=$MAC_HASH | WIN_HASH=$WIN_HASH"
+
+          python3 - lux/lib/core/checksum.dart "$WIN_HASH" "$MAC_HASH" <<'PY'
+          import re, sys
+          path, win_h, mac_h = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(path) as f:
+              c = f.read()
+          c = re.sub(r'windowsAmd64Checksum = "[a-f0-9]*"', f'windowsAmd64Checksum = "{win_h}"', c)
+          c = re.sub(r'darwinAmd64Checksum = "[a-f0-9]*"', f'darwinAmd64Checksum = "{mac_h}"', c)
+          c = re.sub(r'darwinArm64Checksum = "[a-f0-9]*"', f'darwinArm64Checksum = "{mac_h}"', c)
+          with open(path, 'w') as f:
+              f.write(c)
+          PY
+
+          cp -f lux/pubspec.yaml "$STAGE/pubspec.yaml"
+          cp -f lux/lib/core/checksum.dart "$STAGE/checksum.dart"
+          cp -f lux/dist-setup.iss "$STAGE/dist-setup.iss"
+
+          echo "mac_hash=$MAC_HASH" >> "$GITHUB_OUTPUT"
+          echo "win_hash=$WIN_HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload staged cores and metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: lux-cores-and-meta
+          path: _stage/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS Universal DMG
+    needs: prepare-cores
+    runs-on: macos-latest
+    env:
+      LUX_VERSION: ${{ needs.prepare-cores.outputs.version }}
+      LUX_CHANNEL: ${{ needs.prepare-cores.outputs.channel }}
+      MAC_HASH: ${{ needs.prepare-cores.outputs.mac_hash }}
+    steps:
+      - name: Checkout lux
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+
+      - name: Download staged cores and metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: lux-cores-and-meta
+          path: _stage
+
+      - name: Stage macOS core and bumped metadata
+        run: |
+          cp -f _stage/pubspec.yaml pubspec.yaml
+          cp -f _stage/checksum.dart lib/core/checksum.dart
+          mkdir -p assets/bin
+          rm -f assets/bin/lux_core.exe
+          cp -f _stage/lux_core assets/bin/lux_core
+          chmod +x assets/bin/lux_core
+          rm -rf _stage
+          ACTUAL=$(shasum -a 256 assets/bin/lux_core | awk '{print $1}')
+          [ "$ACTUAL" = "$MAC_HASH" ] || { echo "MAC_HASH mismatch: $ACTUAL != $MAC_HASH"; exit 1; }
+
+      - name: Setup Flutter 3.44.0
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.0"
+          channel: "stable"
+          cache: true
+
+      - name: Build macOS universal app (11.0+ compat)
+        run: |
+          flutter pub get
+          flutter build macos --release --no-pub
+          APP="build/macos/Build/Products/Release/Lux.app"
+
+          python3 - "$APP" <<'PYEOF'
+          import os, subprocess, sys
+          app = sys.argv[1]
+          for root, _, files in os.walk(app):
+              for f in files:
+                  p = os.path.join(root, f)
+                  if os.path.islink(p): continue
+                  if "FlutterMacOS" in p or "App.framework" in p or "lux_core" in p: continue
+                  out = subprocess.run(["file", "-b", p], capture_output=True, text=True).stdout
+                  if "Mach-O" not in out: continue
+                  ot = subprocess.run(["otool", "-l", p], capture_output=True, text=True).stdout
+                  if "LC_DYLD_CHAINED_FIXUPS" in ot:
+                      print(f"WARN: {p} still has LC_DYLD_CHAINED_FIXUPS")
+                  subprocess.run(["vtool", "-set-build-version", "macos", "11.0", "12.0", "-replace", "-output", p, p], check=True)
+          PYEOF
+
+          /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 11.0" "$APP/Contents/Info.plist"
+          xattr -cr "$APP"
+          codesign --force --deep --sign - "$APP"
+
+      - name: Package and audit macOS DMG
+        run: |
+          APP="build/macos/Build/Products/Release/Lux.app"
+          DMG_NAME="Lux-${LUX_VERSION}-macOS-universal.dmg"
+          mkdir -p dist
+          DMG_STAGE="/tmp/lux-dmg-stage"
+          rm -rf "$DMG_STAGE"
+          mkdir -p "$DMG_STAGE"
+          cp -R "$APP" "$DMG_STAGE/"
+          cp macos/install.sh "$DMG_STAGE/"
+
+          SIZE_KB=$(du -sk "$DMG_STAGE" | awk '{print $1}')
+          SIZE_KB=$((SIZE_KB + 5000))
+          hdiutil create -size "${SIZE_KB}k" -fs HFS+ -volname "Lux $LUX_VERSION" -ov /tmp/lux_tmp.dmg >/dev/null
+          MOUNT_DIR=$(hdiutil attach /tmp/lux_tmp.dmg | grep "/Volumes" | awk -F'\t' '{print $NF}')
+          cp -R "$DMG_STAGE/Lux.app" "$MOUNT_DIR/"
+          cp "$DMG_STAGE/install.sh" "$MOUNT_DIR/"
+          sync
+          for i in 1 2 3 4 5; do
+            hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 && break || sleep 2
+          done
+          rm -f "dist/$DMG_NAME"
+          if [ "$LUX_CHANNEL" = "beta" ]; then
+            hdiutil convert /tmp/lux_tmp.dmg -format UDZO -imagekey zlib-level=1 -ov -o "dist/$DMG_NAME" >/dev/null
+          else
+            hdiutil convert /tmp/lux_tmp.dmg -format UDZO -ov -o "dist/$DMG_NAME" >/dev/null
+          fi
+          rm -f /tmp/lux_tmp.dmg
+          rm -rf "$DMG_STAGE"
+          hdiutil verify "dist/$DMG_NAME" >/dev/null
+
+          # Audit mounted DMG contents
+          AUDIT_MNT=$(mktemp -d /tmp/lux_audit_XXXXXX)
+          hdiutil attach -nobrowse -readonly -mountpoint "$AUDIT_MNT" "dist/$DMG_NAME" >/dev/null
+          trap 'hdiutil detach "$AUDIT_MNT" -force >/dev/null 2>&1 || true; rmdir "$AUDIT_MNT" 2>/dev/null || true' EXIT
+          python3 - "$AUDIT_MNT/Lux.app" "$LUX_VERSION" "$MAC_HASH" <<'PY'
+          import sys, os, plistlib, hashlib, subprocess
+          app, want_ver, want_hash = sys.argv[1], sys.argv[2], sys.argv[3]
+          pl = plistlib.load(open(os.path.join(app, "Contents/Info.plist"), "rb"))
+          assert pl.get("CFBundleShortVersionString") == want_ver, pl.get("CFBundleShortVersionString")
+          assert pl.get("LSMinimumSystemVersion") == "11.0", pl.get("LSMinimumSystemVersion")
+          core = os.path.join(app, "Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/assets/bin/lux_core")
+          actual_hash = hashlib.sha256(open(core, "rb").read()).hexdigest()
+          assert actual_hash == want_hash, f"hash mismatch {actual_hash} != {want_hash}"
+          cs = subprocess.run(["codesign", "--verify", "--deep", "--strict", app], capture_output=True, text=True)
+          assert cs.returncode == 0, cs.stderr
+          bad = []
+          checked = 0
+          for root, _, files in os.walk(app):
+              for fn in files:
+                  p = os.path.join(root, fn)
+                  if os.path.islink(p): continue
+                  with open(p, "rb") as f: magic = f.read(4)
+                  if magic in (b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+                      checked += 1
+                      out = subprocess.run(["vtool", "-show-build", p], capture_output=True, text=True).stdout
+                      for line in out.splitlines():
+                          if "minos" in line:
+                              ver = line.split("minos")[1].strip().split()[0]
+                              parts = [int(x) for x in ver.split(".")]
+                              if parts[0] > 11 or (parts[0] == 11 and len(parts) > 1 and parts[1] > 0):
+                                  bad.append((os.path.relpath(p, app), ver))
+          print(f"DMG audit OK: version={want_ver} macos=11.0+ checked={checked} bad_minos={bad}")
+          assert not bad, f"Bad minos: {bad}"
+          PY
+          ls -lh "dist/$DMG_NAME"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lux-macos-dmg
+          path: dist/Lux-${{ needs.prepare-cores.outputs.version }}-macOS-universal.dmg
+          retention-days: 3
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 Installer
+    needs: prepare-cores
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      LUX_VERSION: ${{ needs.prepare-cores.outputs.version }}
+      LUX_CHANNEL: ${{ needs.prepare-cores.outputs.channel }}
+      WIN_HASH: ${{ needs.prepare-cores.outputs.win_hash }}
+    steps:
+      - name: Checkout lux
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+
+      - name: Download staged cores and metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: lux-cores-and-meta
+          path: _stage
+
+      - name: Stage Windows cores and bumped metadata
+        run: |
+          Copy-Item -Force "_stage\pubspec.yaml" "pubspec.yaml"
+          Copy-Item -Force "_stage\checksum.dart" "lib\core\checksum.dart"
+          Copy-Item -Force "_stage\dist-setup.iss" "dist-setup.iss"
+          foreach ($macAsset in @("lux_core", "com.github.igoogolx.lux.core.plist", "lux_core_launcher.sh", "lux_proxy_apply.sh", "lux_proxy_clear.sh")) {
+            Remove-Item -Force "assets\bin\$macAsset" -ErrorAction SilentlyContinue
+          }
+          New-Item -ItemType Directory -Force -Path "assets\bin", "build\windows\legacy" | Out-Null
+          Copy-Item -Force "_stage\lux_core.exe" "assets\bin\lux_core.exe"
+          Copy-Item -Force "_stage\lux_win7.exe" "build\windows\legacy\lux_win7.exe"
+          Remove-Item -Recurse -Force "_stage" -ErrorAction SilentlyContinue
+
+          $actualSha = (Get-FileHash "assets\bin\lux_core.exe" -Algorithm SHA256).Hash.ToLower()
+          if ($actualSha -ne $env:WIN_HASH.ToLower()) {
+            throw "WIN_HASH mismatch: $actualSha != $($env:WIN_HASH)"
+          }
+
+      - name: Setup Flutter 3.44.0
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.0"
+          channel: "stable"
+          cache: true
+
+      - name: Build Windows Release app
+        env:
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed" }
+          flutter build windows --release --no-pub
+          if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed" }
+          if (-not (Test-Path "build\windows\x64\runner\Release\lux.exe")) {
+            throw "build\windows\x64\runner\Release\lux.exe missing"
+          }
+
+      - name: Bundle Visual C++ x64 Runtime DLLs
+        run: |
+          $rel = "build\windows\x64\runner\Release"
+          $required = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+          $optional = @("msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")
+          $src = $null
+          $fastDirs = Get-Item "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+                      Sort-Object FullName -Descending
+          foreach ($d in $fastDirs) {
+            $ok = $true
+            foreach ($n in $required) { if (-not (Test-Path (Join-Path $d.FullName $n))) { $ok = $false } }
+            if ($ok) { $src = $d.FullName; break }
+          }
+          if (-not $src) { $src = "C:\Windows\System32" }
+          Write-Host "VCRT_SRC=$src"
+          foreach ($n in $required) {
+            $p = Join-Path $src $n
+            if (-not (Test-Path $p)) { throw "Missing required VC++ DLL: $p" }
+            Copy-Item -Force $p (Join-Path $rel $n)
+          }
+          foreach ($n in $optional) {
+            $p = Join-Path $src $n
+            if (Test-Path $p) { Copy-Item -Force $p (Join-Path $rel $n) }
+          }
+
+      - name: Cache Inno Setup 6.2.2
+        uses: actions/cache@v4
+        with:
+          path: C:\inno-6.2.2
+          key: inno-setup-6.2.2-win
+
+      - name: Install Inno Setup 6.2.2 if needed
+        run: |
+          if (-not (Test-Path "C:\inno-6.2.2\ISCC.exe")) {
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_2_2/innosetup-6.2.2.exe"
+            $setupExe = "$env:TEMP\innosetup-6.2.2.exe"
+            Invoke-WebRequest -Uri $url -OutFile $setupExe
+            $p = Start-Process -FilePath $setupExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=C:\inno-6.2.2" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Inno Setup 6.2.2 install failed with exit $($p.ExitCode)" }
+            Remove-Item -Force $setupExe -ErrorAction SilentlyContinue
+          }
+          if (-not (Test-Path "C:\inno-6.2.2\ISCC.exe")) { throw "C:\inno-6.2.2\ISCC.exe not found" }
+
+      - name: Package & audit Windows Installer (Inno Setup 6.2.2)
+        run: |
+          $ver = $env:LUX_VERSION
+          $chan = $env:LUX_CHANNEL
+          $issPath = "dist-setup.iss"
+          $c = Get-Content $issPath -Raw
+          $comp = if ($chan -eq "beta") { "lzma2/fast" } else { "lzma" }
+          $solid = if ($chan -eq "beta") { "no" } else { "yes" }
+          $c = $c -replace 'AppVersion=[^\r\n]*', "AppVersion=$ver"
+          $c = $c -replace '#define MyAppVersion "[^"]*"', "#define MyAppVersion `"$ver`""
+          $c = $c -replace 'OutputBaseFilename=[^\r\n]*', "OutputBaseFilename=Lux-$ver-Windows-x64-Setup"
+          $c = $c -replace 'OutputDir=[^\r\n]*', 'OutputDir=dist-out'
+          $c = [regex]::Replace($c, '(?m)^Compression=[^\r\n]*', "Compression=$comp")
+          $c = [regex]::Replace($c, '(?m)^SolidCompression=[^\r\n]*', "SolidCompression=$solid")
+          $c = [regex]::Replace($c, '(?m)^[ \t]*AppMutex[ \t]*=[^\r\n]*\r?\n', '')
+          if ($c -notmatch '(?m)^[ \t]*CloseApplications=no') {
+            $c = [regex]::Replace($c, '(?m)^\[Setup\]\r?\n', "[Setup]`r`nCloseApplications=no`r`nRestartApplications=no`r`n")
+          }
+          $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+          [System.IO.File]::WriteAllText((Resolve-Path $issPath).Path, $c, $utf8Bom)
+
+          New-Item -ItemType Directory -Force -Path "dist-out" | Out-Null
+          & "C:\inno-6.2.2\ISCC.exe" $issPath
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit $LASTEXITCODE" }
+
+          $outExe = "dist-out\Lux-$ver-Windows-x64-Setup.exe"
+          if (-not (Test-Path $outExe)) { throw "Missing built installer: $outExe" }
+          $size = (Get-Item $outExe).Length
+          Write-Host "Built installer: $outExe ($size bytes)"
+
+          python -c "import struct; d=open(r'$outExe','rb').read(4096); pe=struct.unpack_from('<I',d,0x3C)[0]+24; os_v=struct.unpack_from('<HH',d,pe+40); sub_v=struct.unpack_from('<HH',d,pe+48); print(f'PE OSVer={os_v[0]}.{os_v[1]} SubsystemVer={sub_v[0]}.{sub_v[1]}'); assert os_v==(6,1) and sub_v==(6,1)"
+          if ($LASTEXITCODE -ne 0) { throw "PE header OSVer/SubsystemVer assertion failed" }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lux-windows-installer
+          path: dist-out/Lux-${{ needs.prepare-cores.outputs.version }}-Windows-x64-Setup.exe
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    name: Publish to Google Drive, here.now & Git
+    needs: [prepare-cores, build-macos, build-windows]
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      LUX_VERSION: ${{ needs.prepare-cores.outputs.version }}
+      LUX_CHANNEL: ${{ needs.prepare-cores.outputs.channel }}
+    steps:
+      - name: Checkout lux
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: _artifacts
+
+      - name: Stage updated metadata & binaries
+        run: |
+          cp -f _artifacts/lux-cores-and-meta/pubspec.yaml pubspec.yaml
+          cp -f _artifacts/lux-cores-and-meta/checksum.dart lib/core/checksum.dart
+          cp -f _artifacts/lux-cores-and-meta/dist-setup.iss dist-setup.iss
+          mkdir -p dist
+          cp -f "_artifacts/lux-macos-dmg/Lux-${LUX_VERSION}-macOS-universal.dmg" "dist/"
+          cp -f "_artifacts/lux-windows-installer/Lux-${LUX_VERSION}-Windows-x64-Setup.exe" "dist/"
+
+      - name: Install Python Google Drive dependencies
+        run: |
+          python3 -m pip install --quiet google-api-python-client google-auth requests urllib3
+
+      - name: Upload installers & update appcasts on Google Drive
+        env:
+          GDRIVE_OAUTH_TOKEN_JSON: ${{ secrets.GDRIVE_OAUTH_TOKEN_JSON }}
+        run: |
+          printf '%s' "$GDRIVE_OAUTH_TOKEN_JSON" > scripts/.oauth_token.json
+          chmod 600 scripts/.oauth_token.json
+          export LUX_OAUTH_TOKEN="$PWD/scripts/.oauth_token.json"
+          DMG="dist/Lux-${LUX_VERSION}-macOS-universal.dmg"
+          EXE="dist/Lux-${LUX_VERSION}-Windows-x64-Setup.exe"
+          python3 scripts/publish_appcast.py "$LUX_VERSION" "$DMG" --channel "$LUX_CHANNEL"
+          python3 scripts/publish_appcast_windows.py "$LUX_VERSION" "$EXE" --channel "$LUX_CHANNEL"
+          if [ "$LUX_CHANNEL" = "stable" ]; then
+            python3 scripts/publish_appcast.py "$LUX_VERSION" "$DMG" --channel beta
+            python3 scripts/publish_appcast_windows.py "$LUX_VERSION" "$EXE" --channel beta
+          fi
+
+      - name: Clean up OAuth token file
+        if: always()
+        run: |
+          rm -f scripts/.oauth_token.json
+
+      - name: Update download.lux.here.now
+        env:
+          HERENOW_API_KEY: ${{ secrets.HERENOW_API_KEY }}
+        run: |
+          if [ -z "${HERENOW_API_KEY:-}" ]; then
+            echo "HERENOW_API_KEY not set — skipping"
+            exit 0
+          fi
+          PAGE="scripts/release-page/index.html"
+          sed -i "s/v1\.[0-9]*\.[0-9]*/v${LUX_VERSION}/g" "$PAGE"
+          python3 - <<'PY'
+          import json, os, urllib.request
+          api_key = os.environ["HERENOW_API_KEY"].strip()
+          slug = "bright-mustard-qghz"
+          page = "scripts/release-page/index.html"
+          icon = "scripts/release-page/lux-icon.png"
+
+          def req_json(url, method, body_obj, headers):
+              data = json.dumps(body_obj).encode("utf-8")
+              req = urllib.request.Request(url, data=data, method=method, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          auth_hdrs = {
+              "Authorization": f"Bearer {api_key}",
+              "Content-Type": "application/json",
+              "X-HereNow-Account": "lux",
+              "X-HereNow-Client": "github-actions/release",
+          }
+          body = {
+              "files": [
+                  {"path": "index.html", "size": os.path.getsize(page), "contentType": "text/html; charset=utf-8"},
+                  {"path": "lux-icon.png", "size": os.path.getsize(icon), "contentType": "image/png"},
+              ]
+          }
+          data = req_json(f"https://here.now/api/v1/publish/{slug}", "PUT", body, auth_hdrs)
+          upload = data["upload"]
+          for u in upload["uploads"]:
+              src = page if u["path"] == "index.html" else icon
+              with open(src, "rb") as f:
+                  raw = f.read()
+              put_req = urllib.request.Request(
+                  u["url"],
+                  data=raw,
+                  method="PUT",
+                  headers={"Content-Type": u["headers"]["Content-Type"]},
+              )
+              with urllib.request.urlopen(put_req, timeout=60) as _:
+                  pass
+          res = req_json(upload["finalizeUrl"], "POST", {"versionId": upload["versionId"]}, auth_hdrs)
+          dest = res.get("primaryUrl") or res.get("accountUrl") or "https://download.lux.here.now"
+          print(f"Download page updated: {res.get('publishStatus', {}).get('state')} -> {dest}")
+          PY
+
+      - name: Commit release metadata & appcasts
+        run: |
+          rm -rf dist _artifacts
+          git config user.name "lux-release-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add pubspec.yaml lib/core/checksum.dart dist-setup.iss scripts/release-page/index.html appcast-beta.json
+          if [ "$LUX_CHANNEL" = "stable" ]; then
+            git add appcast.json
+          fi
+          if git diff --cached --quiet; then
+            echo "No release metadata changes to commit."
+            exit 0
+          fi
+          if [ "$LUX_CHANNEL" = "beta" ]; then
+            git commit -m "release (beta): ${LUX_VERSION}"
+          else
+            git commit -m "release: ${LUX_VERSION}"
+          fi
+          git push origin "HEAD:${{ inputs.branch }}"
