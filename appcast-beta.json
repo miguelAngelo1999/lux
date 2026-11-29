@@ -1,17 +1,17 @@
 {
-  "version": "1.50.145",
+  "version": "1.50.146",
   "channel": "beta",
-  "notes": "feat: OS compat banner, CA env parity, optional Win signing, and hidden LuxWig lab",
+  "notes": "fix: Liquid Glass context menus, DioException toast suppression, ARM64 installer, and telemetry reliability",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "56ca852b9988dfa4f1267b7c0cffa22283b322044a84661bcb0e39561a9614c2",
-    "size": 47301098,
-    "version": "1.50.145"
+    "sha256": "1a8248b0c53a2f33dc43f0b4ebeb91836a309941eaa7e9d785fcb414205d33ec",
+    "size": 47356009,
+    "version": "1.50.146"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "018bc65ce9fdd8f6eb4d0f4fcd26e72c639b1a546990b98ae15c84f3a9f917e3",
-    "size": 45044503,
-    "version": "1.50.145"
+    "sha256": "f61959daac2346ae3f6d0affb39af48290fc86fd72ae80c5d498b777bf42a6fd",
+    "size": 45076438,
+    "version": "1.50.146"
   }
 }
