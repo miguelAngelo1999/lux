@@ -501,16 +501,31 @@ function Stop-LingeringBuildHelpers {
 Stop-LingeringBuildHelpers
 Remove-Item -Force "C:\lux-build\flutter_build_result.txt", "C:\lux-build\win_pipeline_result.txt" -ErrorAction SilentlyContinue
 
-# 1. Sync repo from Mac share (exclude .git, build, dist, dist2, .dart_tool, installers)
+# Best-effort Defender exclusion for build workspace & Pub cache (one-time/idempotent; huge speedup on MSVC/Dart/ISCC)
+try {
+  $excl = @((Get-MpPreference -ErrorAction Stop).ExclusionPath)
+  foreach ($ep in @("C:\lux-build", $env:PUB_CACHE)) {
+    if ($ep -and ($excl -notcontains $ep)) {
+      Add-MpPreference -ExclusionPath $ep -ErrorAction SilentlyContinue
+    }
+  }
+} catch {}
+
+# 1. Sync repo from Mac share (exclude .git, build, dist, dist2, .dart_tool, Mac-only lux_core, Mac plugin manifests)
+# /A-:RHS clears read-only/hidden/system attributes ONLY on copied files (avoids slow recursive attrib over build/)
+$tSync = Get-Date
 Write-Host "==> [VM] Syncing lux repo via robocopy..."
-& robocopy "$RepoShare" "C:\lux-build\lux" /E /XD .git build dist dist2 .dart_tool /XF *.dmg *.exe pubspec.yaml /NP /NFL /NDL 2>$null
+& robocopy "$RepoShare" "C:\lux-build\lux" /E /A-:RHS /XD .git build dist dist2 .dart_tool /XF *.dmg *.exe pubspec.yaml pubspec.lock lux_core .flutter-plugins .flutter-plugins-dependencies /NP /NFL /NDL 2>$null
 if ($LASTEXITCODE -ge 8) {
   Write-Host "ROBOCOPY_LUX_FAILED exit=$LASTEXITCODE"
   exit 1
 }
 
-# Clear read-only/hidden/system attributes so Flutter & overwrites never fail
-& attrib -R -H -S "C:\lux-build\lux\*.*" /S /D 2>$null
+# Never bundle macOS-only binaries or scripts in the Windows app/installer (~64 MB savings!)
+foreach ($macAsset in @("lux_core", "com.github.igoogolx.lux.core.plist", "lux_core_launcher.sh", "lux_proxy_apply.sh", "lux_proxy_clear.sh")) {
+  Remove-Item -Force "C:\lux-build\lux\assets\bin\$macAsset" -ErrorAction SilentlyContinue
+  Remove-Item -Force "C:\lux-build\lux\build\windows\x64\runner\Release\data\flutter_assets\assets\bin\$macAsset" -ErrorAction SilentlyContinue
+}
 
 # Explicitly copy version-bumped / generated files to defeat any SMB timestamp skew
 Copy-Item -Force "$RepoShare\pubspec.yaml" "C:\lux-build\lux\pubspec.yaml"
@@ -519,6 +534,7 @@ Copy-Item -Force "$RepoShare\dist-setup.iss" "C:\lux-build\lux\dist-setup.iss"
 foreach ($copiedFile in @("C:\lux-build\lux\pubspec.yaml", "C:\lux-build\lux\lib\core\checksum.dart", "C:\lux-build\lux\dist-setup.iss")) {
   if (Test-Path -LiteralPath $copiedFile) { (Get-Item -LiteralPath $copiedFile -Force).Attributes = 'Normal' }
 }
+Write-Host ("==> [VM] Sync done in " + [math]::Round(((Get-Date) - $tSync).TotalSeconds, 1) + "s")
 
 # 2. Copy Mac-cross-compiled cached lux_core.exe + Win7 tray lux_win7.exe
 $coreShare = "$RepoShare\dist\win_lux_core.exe"
@@ -529,7 +545,7 @@ if (-not (Test-Path $coreShare)) {
   exit 1
 }
 Copy-Item -Force $coreShare $coreDest
-& attrib -R -H -S $coreDest 2>$null
+(Get-Item -LiteralPath $coreDest -Force).Attributes = 'Normal'
 if (-not (Test-Path $coreDest) -or ((Get-Item $coreDest).Length -lt 1000000)) {
   Write-Host "CORE_EXE_COPY_FAILED"
   exit 1
@@ -545,28 +561,47 @@ if (-not (Test-Path $win7Share)) {
   exit 1
 }
 Copy-Item -Force $win7Share $win7Dest
-& attrib -R -H -S $win7Dest 2>$null
+(Get-Item -LiteralPath $win7Dest -Force).Attributes = 'Normal'
 Write-Host "==> [VM] lux_win7.exe staged ($((Get-Item $win7Dest).Length) bytes)"
 
-# 3. Clean stale plugins/assets & run Flutter Windows build
+# 3. Incremental Flutter Windows build (only re-run pub get / wipe ephemeral when Mac's pubspec.lock changed or missing)
 Set-Location C:\lux-build\lux
-foreach ($f in @(".flutter-plugins", ".flutter-plugins-dependencies")) {
-  if (Test-Path $f) { & attrib -R -H -S $f 2>$null; Remove-Item -Force $f -ErrorAction SilentlyContinue }
+$lockHashFile = "C:\lux-build\pubspec.lock.sha256"
+$srcLockFile = "$RepoShare\pubspec.lock"
+$curLockHash = if (Test-Path $srcLockFile) { (Get-FileHash $srcLockFile -Algorithm SHA256).Hash } else { "none" }
+$prevLockHash = if (Test-Path $lockHashFile) { (Get-Content $lockHashFile -Raw).Trim() } else { "" }
+$needPubGet = ($curLockHash -ne $prevLockHash) `
+  -or (-not (Test-Path "pubspec.lock")) `
+  -or (-not (Test-Path ".flutter-plugins-dependencies")) `
+  -or (-not (Test-Path ".dart_tool\package_config.json")) `
+  -or (-not (Test-Path "windows\flutter\ephemeral\generated_plugins.cmake"))
+
+if ($needPubGet) {
+  $tPub = Get-Date
+  Write-Host "==> [VM] Dependencies changed or uninitialized - refreshing plugins and running flutter pub get --offline..."
+  if (Test-Path $srcLockFile) {
+    Copy-Item -Force $srcLockFile "C:\lux-build\lux\pubspec.lock"
+    (Get-Item -LiteralPath "C:\lux-build\lux\pubspec.lock" -Force).Attributes = 'Normal'
+  }
+  foreach ($f in @(".flutter-plugins", ".flutter-plugins-dependencies")) {
+    if (Test-Path $f) { (Get-Item -LiteralPath $f -Force).Attributes = 'Normal'; Remove-Item -Force $f -ErrorAction SilentlyContinue }
+  }
+  if (Test-Path "windows\flutter\ephemeral") { Remove-Item -Recurse -Force "windows\flutter\ephemeral" -ErrorAction SilentlyContinue }
+  if (Test-Path ".dart_tool\hooks_runner") { Remove-Item -Recurse -Force ".dart_tool\hooks_runner" -ErrorAction SilentlyContinue }
+  & "C:\lux-build\flutter\bin\flutter.bat" pub get --offline
+  if (-not (Test-Path ".flutter-plugins-dependencies")) {
+    Write-Host "FLUTTER_FAILED: pub get did not write .flutter-plugins-dependencies"
+    exit 1
+  }
+  Set-Content -Path $lockHashFile -Value $curLockHash -NoNewline
+  Write-Host ("==> [VM] pub get done in " + [math]::Round(((Get-Date) - $tPub).TotalSeconds, 1) + "s")
+} else {
+  Write-Host "==> [VM] pubspec.lock unchanged - keeping CMake/plugin cache for incremental build"
 }
-if (Test-Path "windows\flutter\ephemeral") { Remove-Item -Recurse -Force "windows\flutter\ephemeral" -ErrorAction SilentlyContinue }
-if (Test-Path ".dart_tool\hooks_runner") { Remove-Item -Recurse -Force ".dart_tool\hooks_runner" -ErrorAction SilentlyContinue }
+
 if (Test-Path "build\flutter_assets") { Remove-Item -Recurse -Force "build\flutter_assets" -ErrorAction SilentlyContinue }
 
 $exe = "build\windows\x64\runner\Release\lux.exe"
-if (Test-Path $exe) { Remove-Item -Force $exe -ErrorAction SilentlyContinue }
-
-Write-Host "==> [VM] Running flutter pub get --offline..."
-& "C:\lux-build\flutter\bin\flutter.bat" pub get --offline
-if (-not (Test-Path ".flutter-plugins-dependencies")) {
-  Write-Host "FLUTTER_FAILED: pub get did not write .flutter-plugins-dependencies"
-  exit 1
-}
-
 $outLog = "C:\lux-build\flutter_stdout.log"
 $errLog = "C:\lux-build\flutter_stderr.log"
 
@@ -580,11 +615,19 @@ function Invoke-FlutterWinBuild {
   return $proc.ExitCode
 }
 
+$tBuild = Get-Date
 Write-Host "==> [VM] Running flutter build windows --release --no-pub..."
 $buildExit = Invoke-FlutterWinBuild
 if ($buildExit -ne 0) {
-  Write-Host "==> [VM] First build attempt exited with $buildExit, retrying once..."
+  Write-Host "==> [VM] First build attempt exited with $buildExit - cleaning ephemeral/plugins and retrying once..."
+  foreach ($f in @(".flutter-plugins", ".flutter-plugins-dependencies")) {
+    if (Test-Path $f) { Remove-Item -Force $f -ErrorAction SilentlyContinue }
+  }
+  if (Test-Path "windows\flutter\ephemeral") { Remove-Item -Recurse -Force "windows\flutter\ephemeral" -ErrorAction SilentlyContinue }
+  if (Test-Path ".dart_tool\hooks_runner") { Remove-Item -Recurse -Force ".dart_tool\hooks_runner" -ErrorAction SilentlyContinue }
   if (Test-Path "build\flutter_assets") { Remove-Item -Recurse -Force "build\flutter_assets" -ErrorAction SilentlyContinue }
+  & "C:\lux-build\flutter\bin\flutter.bat" pub get --offline
+  Set-Content -Path $lockHashFile -Value $curLockHash -NoNewline
   $buildExit = Invoke-FlutterWinBuild
 }
 if ($buildExit -ne 0) {
@@ -601,27 +644,37 @@ if (-not (Test-Path $exe)) {
 Set-Content -Path "C:\lux-build\flutter_build_result.txt" -Value "FLUTTER_OK" -NoNewline
 if (Test-Path $outLog) { Get-Content $outLog | Select-Object -Last 10 }
 if (Test-Path $errLog) { Get-Content $errLog | Select-Object -Last 10 }
-Write-Host "FLUTTER_OK"
+Write-Host ("FLUTTER_OK (" + [math]::Round(((Get-Date) - $tBuild).TotalSeconds, 1) + "s)")
 
-# 4. Bundle Visual C++ runtime next to lux.exe (app-local deployment)
+# 4. Bundle Visual C++ runtime next to lux.exe (app-local deployment - targeted glob avoids 15s full VS scan)
+$tVcrt = Get-Date
 $rel = "C:\lux-build\lux\build\windows\x64\runner\Release"
 $required = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 $optional = @("msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")
 $src = $null
-foreach ($root in @("C:\Program Files\Microsoft Visual Studio", "C:\Program Files (x86)\Microsoft Visual Studio")) {
-  if (-not (Test-Path $root)) { continue }
-  $dirs = Get-ChildItem -Path $root -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
-          Where-Object { $_.FullName -match "\\x64\\" -and $_.FullName -notmatch "\\onecore\\" -and $_.FullName -notmatch "\\debug_nonredist\\" } |
-          Sort-Object FullName -Descending
-  foreach ($d in $dirs) {
-    $ok = $true
-    foreach ($n in $required) { if (-not (Test-Path (Join-Path $d.FullName $n))) { $ok = $false } }
-    if ($ok) { $src = $d.FullName; break }
+$fastDirs = Get-Item "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending
+foreach ($d in $fastDirs) {
+  $ok = $true
+  foreach ($n in $required) { if (-not (Test-Path (Join-Path $d.FullName $n))) { $ok = $false } }
+  if ($ok) { $src = $d.FullName; break }
+}
+if (-not $src) {
+  foreach ($root in @("C:\Program Files\Microsoft Visual Studio", "C:\Program Files (x86)\Microsoft Visual Studio")) {
+    if (-not (Test-Path $root)) { continue }
+    $dirs = Get-ChildItem -Path $root -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\" -and $_.FullName -notmatch "\\onecore\\" -and $_.FullName -notmatch "\\debug_nonredist\\" } |
+            Sort-Object FullName -Descending
+    foreach ($d in $dirs) {
+      $ok = $true
+      foreach ($n in $required) { if (-not (Test-Path (Join-Path $d.FullName $n))) { $ok = $false } }
+      if ($ok) { $src = $d.FullName; break }
+    }
+    if ($src) { break }
   }
-  if ($src) { break }
 }
 if (-not $src) { $src = "C:\Windows\System32" }
-Write-Host "VCRT_SRC $src"
+Write-Host ("VCRT_SRC $src (" + [math]::Round(((Get-Date) - $tVcrt).TotalSeconds, 2) + "s)")
 $missing = @()
 foreach ($n in $required) {
   $p = Join-Path $src $n
