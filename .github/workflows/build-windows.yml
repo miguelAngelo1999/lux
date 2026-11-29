@@ -107,6 +107,8 @@ jobs:
           cache: true
 
       - name: Build Windows Release app
+        env:
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
         run: |
           flutter pub get
           if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed" }
