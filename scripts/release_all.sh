@@ -57,7 +57,21 @@ fi
 export http_proxy="$PROXY" https_proxy="$PROXY" LUX_RELEASE_PROXY="$PROXY"
 export DART_IO_ALLOW_BAD_CERTIFICATES=true GIT_SSL_NO_VERIFY=1 PYTHONHTTPSVERIFY=0 REQUESTS_CA_BUNDLE=""
 
-echo "==> Channel: $CHANNEL | Bump: $BUMP | Proxy: $PROXY | Repo: $REPO"
+# Windows builder backend: "github" (free GitHub Actions windows-latest, 0 GB local VM)
+# or "parallels" (local Windows 11 VM). Auto-defaults to "github" when gh is logged in.
+if [ -z "${LUX_WIN_BUILDER:-}" ]; then
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    LUX_WIN_BUILDER="github"
+  else
+    LUX_WIN_BUILDER="parallels"
+  fi
+fi
+if [[ "$LUX_WIN_BUILDER" != "github" && "$LUX_WIN_BUILDER" != "parallels" ]]; then
+  echo "FATAL: LUX_WIN_BUILDER must be 'github' or 'parallels', got '$LUX_WIN_BUILDER'"
+  exit 1
+fi
+
+echo "==> Channel: $CHANNEL | Bump: $BUMP | Win builder: $LUX_WIN_BUILDER | Proxy: $PROXY | Repo: $REPO"
 cd "$REPO"
 
 # ── Error Cleanup Trap ────────────────────────────────────────────────────
@@ -359,7 +373,108 @@ PYEOF
   echo "==> [macOS] DMG ready in ${dt}s: dist/$DMG_NAME ($(ls -lh "dist/$DMG_NAME" | awk '{print $5}'))"
 }
 
-build_windows() {
+build_windows_github() {
+  trap - ERR INT TERM
+  set -euo pipefail
+  local t0
+  t0=$(date +%s)
+  echo "==> [Windows/GitHub] Starting cloud build via GitHub Actions (windows-latest)..."
+
+  if [ ! -f "$REPO/.github/workflows/build-windows.yml" ]; then
+    echo "ERROR: missing $REPO/.github/workflows/build-windows.yml" >&2
+    return 1
+  fi
+
+  local TMP_DIR
+  TMP_DIR="$(mktemp -d /tmp/lux_gh_win_XXXXXX)"
+  trap 'rm -rf "$TMP_DIR"' RETURN
+
+  # 1. Bundle Mac-cross-compiled Windows cores (Win7-11 lux_core.exe + lux_win7.exe)
+  mkdir -p "$TMP_DIR/cores" "$TMP_DIR/dl"
+  cp -f "$WIN_CORE_CACHED_EXE" "$TMP_DIR/cores/lux_core.exe"
+  cp -f "$WIN7_TRAY_CACHED_EXE" "$TMP_DIR/cores/lux_win7.exe"
+  (cd "$TMP_DIR/cores" && zip -j -1 -q "$TMP_DIR/lux-win-cores.zip" lux_core.exe lux_win7.exe)
+
+  # 2. Ensure prerelease 'win-build-staging' exists, then upload core binaries BEFORE triggering workflow
+  if ! gh release view win-build-staging --repo miguelAngelo1999/lux >/dev/null 2>&1; then
+    local target_ref
+    target_ref=$(git -C "$REPO" rev-parse --verify origin/rebuild/clean-base 2>/dev/null || echo "main")
+    echo "==> [Windows/GitHub] Creating prerelease win-build-staging (target $target_ref)..."
+    gh release create win-build-staging --repo miguelAngelo1999/lux --target "$target_ref" \
+      --prerelease --title "Windows Build Staging Cores" \
+      --notes "Ephemeral Windows core binaries consumed by build-windows.yml" >/dev/null
+  fi
+  echo "==> [Windows/GitHub] Uploading lux-win-cores.zip ($WIN_HASH)..."
+  gh release upload win-build-staging "$TMP_DIR/lux-win-cores.zip" --repo miguelAngelo1999/lux --clobber
+
+  # 3. Create ephemeral commit on 'win-build-staging' without touching working tree/index/branch
+  local STAGING_INDEX="$TMP_DIR/git.index"
+  local META_JSON="$TMP_DIR/.win-build-meta.json"
+  cat > "$META_JSON" <<EOF
+{"version":"$VERSION","channel":"$CHANNEL","core_tag":"win-build-staging","core_sha256":"$WIN_HASH"}
+EOF
+
+  cp "$REPO/.git/index" "$STAGING_INDEX"
+  (
+    cd "$REPO"
+    export GIT_INDEX_FILE="$STAGING_INDEX"
+    git add -u
+    if [ -f ".github/workflows/build-windows.yml" ]; then
+      git add -f .github/workflows/build-windows.yml
+    fi
+    local meta_blob
+    meta_blob=$(git hash-object -w "$META_JSON")
+    git update-index --add --cacheinfo 100644 "$meta_blob" ".win-build-meta.json"
+  )
+  local tree_sha staging_sha
+  tree_sha=$(GIT_INDEX_FILE="$STAGING_INDEX" git -C "$REPO" write-tree)
+  staging_sha=$(git -C "$REPO" commit-tree "$tree_sha" -p HEAD -m "ci(win-build): build Windows $VERSION ($CHANNEL)")
+  echo "==> [Windows/GitHub] Pushing staging commit ${staging_sha:0:8} to origin/win-build-staging..."
+  git -C "$REPO" push -f origin "${staging_sha}:refs/heads/win-build-staging"
+
+  # 4. Locate and watch the triggered workflow run
+  echo "==> [Windows/GitHub] Waiting for workflow run..."
+  local run_id="" poll_i=0
+  for poll_i in $(seq 1 30); do
+    run_id=$(gh run list --repo miguelAngelo1999/lux --workflow build-windows.yml \
+      --commit "$staging_sha" --limit 1 --json databaseId -q '.[0].databaseId // empty' 2>/dev/null || true)
+    if [ -n "$run_id" ]; then
+      break
+    fi
+    sleep 3
+  done
+  if [ -z "$run_id" ]; then
+    echo "ERROR: Timed out waiting for GitHub Actions run for commit $staging_sha" >&2
+    return 1
+  fi
+  echo "==> [Windows/GitHub] Watching run $run_id (https://github.com/miguelAngelo1999/lux/actions/runs/$run_id)..."
+  if ! gh run watch "$run_id" --repo miguelAngelo1999/lux --interval 5 --exit-status; then
+    echo "ERROR: GitHub Actions Windows build failed (run $run_id):" >&2
+    gh run view "$run_id" --repo miguelAngelo1999/lux --log-failed | tail -n 60 >&2 || true
+    return 1
+  fi
+
+  # 5. Download built installer artifact into dist/
+  rm -f "$WIN_INSTALLER"
+  gh run download "$run_id" --repo miguelAngelo1999/lux -n lux-windows-installer -D "$TMP_DIR/dl"
+  local dl_exe="$TMP_DIR/dl/Lux-${VERSION}-Windows-x64-Setup.exe"
+  if [ ! -f "$dl_exe" ]; then
+    dl_exe=$(find "$TMP_DIR/dl" -name "*.exe" -type f | head -n 1 || true)
+  fi
+  if [ -z "$dl_exe" ] || [ ! -f "$dl_exe" ]; then
+    echo "ERROR: Downloaded artifact missing Setup .exe in $TMP_DIR/dl" >&2
+    return 1
+  fi
+  mv -f "$dl_exe" "$WIN_INSTALLER"
+
+  local WIN_SIZE
+  WIN_SIZE=$(stat -f%z "$WIN_INSTALLER" 2>/dev/null || echo 0)
+  [ "$WIN_SIZE" -ge 5000000 ] || { echo "ERROR: Windows installer is only ${WIN_SIZE} bytes — too small, aborting" >&2; return 1; }
+  local dt=$(( $(date +%s) - t0 ))
+  echo "==> [Windows/GitHub] Installer ready in ${dt}s: $(ls -lh "$WIN_INSTALLER" | awk '{print $5, $9}')"
+}
+
+build_windows_parallels() {
   trap - ERR INT TERM
   set -euo pipefail
   local t0
@@ -816,6 +931,14 @@ PSEOF
   [ "$WIN_SIZE" -ge 5000000 ] || { echo "ERROR: Windows installer is only ${WIN_SIZE} bytes — too small, aborting" >&2; return 1; }
   local dt=$(( $(date +%s) - t0 ))
   echo "==> [Windows] Installer ready in ${dt}s: $(ls -lh "$WIN_INSTALLER" | awk '{print $5, $9}')"
+}
+
+build_windows() {
+  if [ "$LUX_WIN_BUILDER" = "github" ]; then
+    build_windows_github
+  else
+    build_windows_parallels
+  fi
 }
 
 MACOS_LOG="/tmp/lux_build_macos.log"

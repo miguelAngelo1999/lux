@@ -1,0 +1,204 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches:
+      - win-build-staging
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Lux version (e.g. 1.50.147)"
+        required: false
+        type: string
+      channel:
+        description: "Release channel (beta or stable)"
+        required: false
+        default: "beta"
+        type: choice
+        options:
+          - beta
+          - stable
+      core_tag:
+        description: "GitHub release tag containing lux-win-cores.zip"
+        required: false
+        default: "win-build-staging"
+        type: string
+      core_sha256:
+        description: "Expected SHA-256 of lux_core.exe (hex)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load build metadata
+        run: |
+          $version = "${{ inputs.version }}"
+          $channel = "${{ inputs.channel }}"
+          $coreTag = "${{ inputs.core_tag }}"
+          $coreSha = "${{ inputs.core_sha256 }}"
+
+          if (Test-Path ".win-build-meta.json") {
+            $meta = Get-Content ".win-build-meta.json" -Raw | ConvertFrom-Json
+            if ($meta.version) { $version = [string]$meta.version }
+            if ($meta.channel) { $channel = [string]$meta.channel }
+            if ($meta.core_tag) { $coreTag = [string]$meta.core_tag }
+            if ($meta.core_sha256) { $coreSha = [string]$meta.core_sha256 }
+          }
+
+          if (-not $version) {
+            $pub = Get-Content "pubspec.yaml" -Raw
+            if ($pub -match '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)') {
+              $version = $Matches[1]
+            }
+          }
+          if (-not $version) { throw "Could not determine Lux version" }
+          if (-not $channel) { $channel = "beta" }
+          if (-not $coreTag) { $coreTag = "win-build-staging" }
+
+          "LUX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LUX_CHANNEL=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CORE_TAG=$coreTag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CORE_SHA256=$coreSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Build config: version=$version channel=$channel core_tag=$coreTag"
+
+      - name: Strip macOS-only assets from Windows bundle
+        run: |
+          foreach ($macAsset in @("lux_core", "com.github.igoogolx.lux.core.plist", "lux_core_launcher.sh", "lux_proxy_apply.sh", "lux_proxy_clear.sh")) {
+            Remove-Item -Force "assets\bin\$macAsset" -ErrorAction SilentlyContinue
+          }
+
+      - name: Download Windows core binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "_win_cores", "assets\bin", "build\windows\legacy" | Out-Null
+          gh release download "$env:CORE_TAG" -p "lux-win-cores.zip" -D "_win_cores" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release download failed ($LASTEXITCODE)" }
+          Expand-Archive -Path "_win_cores\lux-win-cores.zip" -DestinationPath "_win_cores\out" -Force
+          if (-not (Test-Path "_win_cores\out\lux_core.exe")) { throw "lux_core.exe missing from lux-win-cores.zip" }
+          if (-not (Test-Path "_win_cores\out\lux_win7.exe")) { throw "lux_win7.exe missing from lux-win-cores.zip" }
+
+          Copy-Item -Force "_win_cores\out\lux_core.exe" "assets\bin\lux_core.exe"
+          Copy-Item -Force "_win_cores\out\lux_win7.exe" "build\windows\legacy\lux_win7.exe"
+          Remove-Item -Recurse -Force "_win_cores" -ErrorAction SilentlyContinue
+
+          $actualSha = (Get-FileHash "assets\bin\lux_core.exe" -Algorithm SHA256).Hash.ToLower()
+          Write-Host "lux_core.exe sha256=$actualSha bytes=$((Get-Item 'assets\bin\lux_core.exe').Length)"
+          if ($env:CORE_SHA256 -and ($actualSha -ne $env:CORE_SHA256.ToLower())) {
+            throw "lux_core.exe SHA-256 mismatch: expected $($env:CORE_SHA256), got $actualSha"
+          }
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.0"
+          channel: "stable"
+          cache: true
+
+      - name: Build Windows Release app
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed" }
+          flutter build windows --release --no-pub
+          if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed" }
+          if (-not (Test-Path "build\windows\x64\runner\Release\lux.exe")) {
+            throw "build\windows\x64\runner\Release\lux.exe missing"
+          }
+
+      - name: Bundle Visual C++ x64 Runtime DLLs
+        run: |
+          $rel = "build\windows\x64\runner\Release"
+          $required = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+          $optional = @("msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")
+          $src = $null
+          $fastDirs = Get-Item "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+                      Sort-Object FullName -Descending
+          foreach ($d in $fastDirs) {
+            $ok = $true
+            foreach ($n in $required) { if (-not (Test-Path (Join-Path $d.FullName $n))) { $ok = $false } }
+            if ($ok) { $src = $d.FullName; break }
+          }
+          if (-not $src) { $src = "C:\Windows\System32" }
+          Write-Host "VCRT_SRC=$src"
+          foreach ($n in $required) {
+            $p = Join-Path $src $n
+            if (-not (Test-Path $p)) { throw "Missing required VC++ DLL: $p" }
+            Copy-Item -Force $p (Join-Path $rel $n)
+          }
+          foreach ($n in $optional) {
+            $p = Join-Path $src $n
+            if (Test-Path $p) { Copy-Item -Force $p (Join-Path $rel $n) }
+          }
+
+      - name: Cache Inno Setup 6.2.2
+        id: cache-inno
+        uses: actions/cache@v4
+        with:
+          path: C:\inno-6.2.2
+          key: inno-setup-6.2.2-win
+
+      - name: Install Inno Setup 6.2.2 if needed
+        run: |
+          if (-not (Test-Path "C:\inno-6.2.2\ISCC.exe")) {
+            $url = "https://files.jrsoftware.org/is/6/innosetup-6.2.2.exe"
+            $setupExe = "$env:TEMP\innosetup-6.2.2.exe"
+            Invoke-WebRequest -Uri $url -OutFile $setupExe
+            $p = Start-Process -FilePath $setupExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=C:\inno-6.2.2" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Inno Setup 6.2.2 install failed with exit $($p.ExitCode)" }
+            Remove-Item -Force $setupExe -ErrorAction SilentlyContinue
+          }
+          if (-not (Test-Path "C:\inno-6.2.2\ISCC.exe")) { throw "C:\inno-6.2.2\ISCC.exe not found" }
+
+      - name: Package Windows Installer (Inno Setup 6.2.2)
+        run: |
+          if (-not (Test-Path "C:\inno-6.2.2\ISCC.exe")) { throw "C:\inno-6.2.2\ISCC.exe missing" }
+          $ver = $env:LUX_VERSION
+          $chan = $env:LUX_CHANNEL
+          $issPath = "dist-setup.iss"
+          $c = Get-Content $issPath -Raw
+          $comp = if ($chan -eq "beta") { "lzma2/fast" } else { "lzma" }
+          $solid = if ($chan -eq "beta") { "no" } else { "yes" }
+          $c = $c -replace 'AppVersion=[^\r\n]*', "AppVersion=$ver"
+          $c = $c -replace '#define MyAppVersion "[^"]*"', "#define MyAppVersion `"$ver`""
+          $c = $c -replace 'OutputBaseFilename=[^\r\n]*', "OutputBaseFilename=Lux-$ver-Windows-x64-Setup"
+          $c = $c -replace 'OutputDir=[^\r\n]*', 'OutputDir=dist-out'
+          $c = [regex]::Replace($c, '(?m)^Compression=[^\r\n]*', "Compression=$comp")
+          $c = [regex]::Replace($c, '(?m)^SolidCompression=[^\r\n]*', "SolidCompression=$solid")
+          $c = [regex]::Replace($c, '(?m)^[ \t]*AppMutex[ \t]*=[^\r\n]*\r?\n', '')
+          if ($c -notmatch '(?m)^[ \t]*CloseApplications=no') {
+            $c = [regex]::Replace($c, '(?m)^\[Setup\]\r?\n', "[Setup]`r`nCloseApplications=no`r`nRestartApplications=no`r`n")
+          }
+          $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+          [System.IO.File]::WriteAllText((Resolve-Path $issPath).Path, $c, $utf8Bom)
+
+          New-Item -ItemType Directory -Force -Path "dist-out" | Out-Null
+          & "C:\inno-6.2.2\ISCC.exe" $issPath
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit $LASTEXITCODE" }
+
+          $outExe = "dist-out\Lux-$ver-Windows-x64-Setup.exe"
+          if (-not (Test-Path $outExe)) { throw "Missing built installer: $outExe" }
+          $size = (Get-Item $outExe).Length
+          Write-Host "Built installer: $outExe ($size bytes)"
+
+          # Verify Win7-compatible PE header (OSVer=6.1, SubsystemVer=6.1)
+          python -c "import struct; d=open(r'$outExe','rb').read(4096); pe=struct.unpack_from('<I',d,0x3C)[0]+24; os_v=struct.unpack_from('<HH',d,pe+40); sub_v=struct.unpack_from('<HH',d,pe+48); print(f'PE OSVer={os_v[0]}.{os_v[1]} SubsystemVer={sub_v[0]}.{sub_v[1]}'); assert os_v==(6,1) and sub_v==(6,1)"
+          if ($LASTEXITCODE -ne 0) { throw "PE header OSVer/SubsystemVer assertion failed" }
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lux-windows-installer
+          path: dist-out/Lux-${{ env.LUX_VERSION }}-Windows-x64-Setup.exe
+          retention-days: 3
+          if-no-files-found: error
