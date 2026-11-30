@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
@@ -179,34 +180,56 @@ Future<void> setAutoLaunch(CoreManager? coreManager) async {
   }
 }
 
-Locale convertLocale(String locale) {
-  switch (locale) {
-    case 'en-US':
-    case 'en':
-      {
-        return const Locale('en');
-      }
-    case 'zh-CN':
-    case 'zh':
-      {
-        return const Locale('zh');
-      }
-    // Bare language codes from the Settings picker, e.g. "pt".
-    case 'pt':
-      {
-        return const Locale('pt');
-      }
-    default:
-      {
-        var curLocale = Intl.getCurrentLocale();
-        if (curLocale.startsWith('zh')) {
-          return const Locale('zh');
-        } else {
-          return const Locale('en');
-        }
-      }
-  }
+const Set<String> _supportedLocaleCodes = {
+  'en',
+  'pt',
+  'es',
+  'it',
+  'fil',
+  'zh',
+};
+
+String _detectSystemLocaleTag() {
+  try {
+    final tag = PlatformDispatcher.instance.locale.toLanguageTag();
+    if (tag.isNotEmpty && tag != 'und') return tag;
+  } catch (_) {}
+  try {
+    final envLocale = Platform.localeName;
+    if (envLocale.isNotEmpty) return envLocale;
+  } catch (_) {}
+  try {
+    return Intl.getCurrentLocale();
+  } catch (_) {}
+  return 'en';
 }
+
+String _matchSupportedLanguage(String raw) {
+  final normalized = raw.trim().toLowerCase();
+  if (normalized.isEmpty) return 'en';
+  final primary = normalized.split(RegExp(r'[-_]')).first;
+  // Map legacy Tagalog code "tl" to Filipino ("fil").
+  final mapped = primary == 'tl' ? 'fil' : primary;
+  if (_supportedLocaleCodes.contains(mapped)) return mapped;
+  return 'en';
+}
+
+/// Resolves a stored language preference (`"system"`, `"en"`, `"pt"`, etc.)
+/// to a concrete supported [Locale]. When set to `"system"` (or empty), adapts
+/// automatically to the OS language across all supported Lux translations.
+Locale convertLocale(String locale, {String? systemLocaleOverride}) {
+  final cleaned = locale.trim();
+  if (cleaned.isEmpty || cleaned.toLowerCase() == 'system') {
+    final osTag = systemLocaleOverride ?? _detectSystemLocaleTag();
+    return Locale(_matchSupportedLanguage(osTag));
+  }
+  return Locale(_matchSupportedLanguage(cleaned));
+}
+
+/// Convenience helper returning the resolved supported language code for UI
+/// and system tray translations.
+String resolveLanguageCode(String pref, {String? systemLocaleOverride}) =>
+    convertLocale(pref, systemLocaleOverride: systemLocaleOverride).languageCode;
 
 Future<Locale> getLocale() async {
   // readLocale prefers the Flutter-side preference and falls back to the

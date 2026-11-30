@@ -342,7 +342,11 @@ Future<bool> handlePowerWake({
 }
 
 class _HomeState extends State<Home>
-    with TrayListener, WindowListener, PowerMonitorListener {
+    with
+        TrayListener,
+        WindowListener,
+        PowerMonitorListener,
+        WidgetsBindingObserver {
   String baseUrl = "";
   String urlStr = "";
   String homeDir = "";
@@ -857,6 +861,7 @@ class _HomeState extends State<Home>
   void initState() {
     super.initState();
     _listener = AppLifecycleListener(onExitRequested: _handleExitRequest);
+    WidgetsBinding.instance.addObserver(this);
     windowManager.addListener(this);
     powerMonitor.addListener(this);
     // Listen for save callbacks from native quick edit panel
@@ -1207,11 +1212,27 @@ class _HomeState extends State<Home>
     coreManager?.certPrompt.removeListener(_onCertPrompt);
     coreManager?.dispose();
     _appStateForTray?.removeListener(_onAppStateChanged);
+    WidgetsBinding.instance.removeObserver(this);
     trayManager.removeListener(this);
     windowManager.removeListener(this);
     powerMonitor.removeListener(this);
     _listener.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    super.didChangeLocales(locales);
+    unawaited(() async {
+      final pref = await readLocale();
+      if (!mounted || pref.trim().toLowerCase() != 'system') return;
+      final sysTag = (locales != null && locales.isNotEmpty)
+          ? locales.first.toLanguageTag()
+          : null;
+      final nextLocale = convertLocale('system', systemLocaleOverride: sysTag);
+      Provider.of<AppStateModel>(context, listen: false).updateLocale(nextLocale);
+      _refreshTray();
+    }());
   }
 
   @override

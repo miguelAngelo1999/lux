@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:lux/core/core_config.dart';
 import 'package:lux/tr.dart';
 import 'package:lux/util/t_text.dart';
+import 'package:lux/util/utils.dart';
 import 'package:tray_manager/tray_manager.dart';
 
 String? _cachedTrayVersion;
@@ -22,7 +23,7 @@ Future<void> initSystemTray({
   String? languageCode,
 }) async {
   final version = await _resolveTrayVersion(appVersion);
-  final lang = languageCode ?? await readLocale();
+  final lang = resolveLanguageCode(languageCode ?? await readLocale());
   String t(String s) => TranslationCache.translate(s, lang);
   await trayManager.setIcon(
     Platform.isWindows ? 'assets/app_icon.ico' : 'assets/tray.icns',

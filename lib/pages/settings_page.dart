@@ -13,7 +13,7 @@ import 'package:lux/model/app.dart';
 import 'package:lux/theme.dart';
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/telemetry.dart' as telem;
-import 'package:lux/util/utils.dart' show getHomeDir;
+import 'package:lux/util/utils.dart' show convertLocale, getHomeDir;
 import 'package:lux/util/updater.dart'
     show
         checkForUpdate,
@@ -78,6 +78,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   bool _enablingWindowsService = false;
   String _appVersion = '';
   String _pendingUpdateVersion = '';
+  String _languagePref = 'system';
   UpdateInfo? _cachedUpdateInfo;
 
   MitmStatus? _mitmStatus;
@@ -188,6 +189,11 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
           ? (await readTelemetryUuidIfExists() ?? '')
           : await readOrCreateTelemetryUuid();
       final rawVersion = await getAppVersionString();
+      unawaited(readLocale().then((lang) {
+        if (mounted && _languagePref != lang) {
+          setState(() => _languagePref = lang);
+        }
+      }));
       var pending = await readPendingUpdateVersion();
       if (pending != null && pending.isNotEmpty) {
         if (!_isNewerThanCurrent(pending, rawVersion)) {
@@ -1786,12 +1792,11 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   }
 
   Widget _languageTile(BuildContext context) {
-    final current =
-        context.select<AppStateModel, String>((m) => m.locale.languageCode);
     final options = ['system', 'en', ...TranslationCache.availableLanguages];
+    final current = options.contains(_languagePref) ? _languagePref : 'system';
     return dropdownTile<String>(
       title: 'Language',
-      value: options.contains(current) ? current : 'system',
+      value: current,
       options: options,
       label: (v) {
         switch (v) {
@@ -1817,9 +1822,10 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
       onChanged: (v) async {
         await setLocale(v);
         if (!mounted) return;
+        setState(() => _languagePref = v);
         // ignore: use_build_context_synchronously
         Provider.of<AppStateModel>(context, listen: false)
-            .updateLocale(Locale(v == 'system' ? 'en' : v));
+            .updateLocale(convertLocale(v));
       },
     );
   }
