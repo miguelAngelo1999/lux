@@ -480,7 +480,13 @@ build_windows_parallels() {
   local t0
   t0=$(date +%s)
   echo "==> [Windows] Building..."
-  local VM="Windows 11 (1)"
+  local VM="${LUX_PARALLELS_VM:-}"
+  if [ -z "$VM" ]; then
+    VM=$(prlctl list -a --no-header -o name 2>/dev/null | head -n1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  fi
+  if [ -z "$VM" ]; then
+    VM="Windows 11 (1)"
+  fi
 
   win() {
     local cmd="$*"

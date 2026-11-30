@@ -1,17 +1,17 @@
 {
-  "version": "1.50.147",
+  "version": "1.50.148",
   "channel": "beta",
-  "notes": "perf(release): 5x faster incremental Windows builds and strip macOS lux_core from Windows installer",
+  "notes": "Fix split-VPN DNS, direct routing, MITM TLS fallback",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "a1952b4be380a80b2b9ee4d2b205f223f776a5bcd55f8e895be60607ac5182c8",
-    "size": 47378783,
-    "version": "1.50.147"
+    "sha256": "9060eab430c49482d209a4138c062ab715e2181827c84f6264a28e6fcf649020",
+    "size": 47373984,
+    "version": "1.50.148"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "4a1bfb4c90e8d29cd846bbcf6f9ea3131ad7750f1b2ca9434360c66b67cb6162",
-    "size": 26566389,
-    "version": "1.50.147"
+    "sha256": "7367264df049c138ea079a183f35a2aa7f9d9ccfc78c6f5bf153ead0cefc3d1e",
+    "size": 26572213,
+    "version": "1.50.148"
   }
 }
