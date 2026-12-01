@@ -540,6 +540,8 @@ Future<int> forwardRecentDiagnosticLogs(
       }
       final text = utf8.decode(bytes, allowMalformed: true);
       final lines = text.split('\n');
+      DateTime? lastAppLogTs;
+      bool lastAppLogSkipBlock = false;
       for (final rawLine in lines) {
         final line = rawLine.trim();
         if (line.isEmpty) continue;
@@ -567,20 +569,39 @@ Future<int> forwardRecentDiagnosticLogs(
                         m.contains('fail')));
             if (!isDiag || m.isEmpty) continue;
             final parsed = DateTime.tryParse((obj['time'] ?? '').toString());
-            if (parsed != null && parsed.toUtc().isBefore(cutoff)) continue;
-            tsIso = (parsed ?? DateTime.now()).toUtc().toIso8601String();
+            if (parsed == null || parsed.toUtc().isBefore(cutoff)) continue;
+            tsIso = parsed.toUtc().toIso8601String();
             msg = '[$lvl] $m';
           } catch (_) {
             continue;
           }
         } else {
           // flutter_app.log: "2026-11-29T15:26:20.203027 [TELEM] ..."
+          // Multi-line entries (e.g. SocketException stack lines or appcast JSON
+          // release notes) have no timestamp on continuation lines. Carry forward
+          // the parent entry's timestamp instead of substituting DateTime.now()
+          // so continuation lines never bypass cutoff or deduplication!
           final spaceIdx = line.indexOf(' ');
-          if (spaceIdx <= 0) continue;
-          final tsStr = line.substring(0, spaceIdx);
-          final body = line.substring(spaceIdx + 1).trim();
-          final parsed = DateTime.tryParse(tsStr);
-          if (parsed != null && parsed.toUtc().isBefore(cutoff)) continue;
+          final parsed = spaceIdx > 0
+              ? DateTime.tryParse(line.substring(0, spaceIdx))
+              : null;
+          final String body;
+          if (parsed != null) {
+            lastAppLogTs = parsed;
+            body = line.substring(spaceIdx + 1).trim();
+            // Skip telemetry's own logs and appcast body dumps (release notes often
+            // contain words like "DioException" or "error").
+            lastAppLogSkipBlock =
+                body.startsWith('[TELEM]') || body.startsWith('[UPDATE] appcast');
+          } else {
+            // Continuation line without timestamp: inherit parent timestamp/skip.
+            if (lastAppLogTs == null || lastAppLogSkipBlock) continue;
+            body = line;
+          }
+          if (lastAppLogSkipBlock) continue;
+          final entryTs = parsed ?? lastAppLogTs;
+          if (entryTs.toUtc().isBefore(cutoff)) continue;
+
           final lower = body.toLowerCase();
           final isDiag = lower.contains('failed') ||
               lower.contains('error') ||
@@ -591,9 +612,8 @@ Future<int> forwardRecentDiagnosticLogs(
               lower.contains('stopped unexpectedly') ||
               lower.contains('gave-up') ||
               lower.contains('watchdog');
-          // Skip telemetry's own routine flush messages to avoid feedback loops.
-          if (!isDiag || body.startsWith('[TELEM]')) continue;
-          tsIso = (parsed ?? DateTime.now()).toUtc().toIso8601String();
+          if (!isDiag) continue;
+          tsIso = entryTs.toUtc().toIso8601String();
           msg = body;
         }
 

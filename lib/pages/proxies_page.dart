@@ -1421,10 +1421,24 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
     }
   }
 
-  Future<_ProxyCredentials?> _promptCredentials(DetectedProxy proxy) async {
+  Future<_ProxyCredentials?> _promptCredentials(
+    DetectedProxy proxy, {
+    String initialUsername = '',
+    String initialPasswordMode = 'persistent',
+    int initialTtlMinutes = 60,
+    String? errorMessage,
+    bool allowSkipCheck = false,
+  }) async {
     return showDialog<_ProxyCredentials>(
       context: context,
-      builder: (_) => _CredentialsDialog(proxy: proxy),
+      builder: (_) => _CredentialsDialog(
+        proxy: proxy,
+        initialUsername: initialUsername,
+        initialPasswordMode: initialPasswordMode,
+        initialTtlMinutes: initialTtlMinutes,
+        errorMessage: errorMessage,
+        allowSkipCheck: allowSkipCheck,
+      ),
     );
   }
 
@@ -1910,19 +1924,35 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
 
       _ProxyCredentials? creds;
       CertCheckResult? certResult;
+      String lastUsername = '';
+      String lastPasswordMode = 'persistent';
+      int lastTtlMinutes = 60;
+      String? authRetryError;
 
       while (true) {
-        creds = await _promptCredentials(firstProxy);
+        creds = await _promptCredentials(
+          firstProxy,
+          initialUsername: lastUsername,
+          initialPasswordMode: lastPasswordMode,
+          initialTtlMinutes: lastTtlMinutes,
+          errorMessage: authRetryError,
+          allowSkipCheck: authRetryError != null,
+        );
         if (creds == null) return;
+        lastUsername = creds.username.trim();
+        lastPasswordMode = creds.passwordMode;
+        lastTtlMinutes = creds.ttlMinutes;
+
+        // If user explicitly chose "Save without testing" after a retry, skip the probe.
+        if (creds.skipVerify || certProbeProxy == null) break;
 
         // Step 3: Validate credentials & inspect SSL bump cert when an HTTP host exists
-        if (certProbeProxy == null) break;
         final probePort = int.tryParse(certProbeProxy.port) ?? 8080;
         try {
           certResult = await widget.coreManager.checkCert(
-            server: certProbeProxy.host,
+            server: certProbeProxy.host.trim(),
             port: probePort,
-            username: creds.username,
+            username: creds.username.trim(),
             password: creds.password,
           );
         } catch (_) {
@@ -1930,22 +1960,15 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
           break;
         }
 
-        // Check if auth failed (407 in response body)
-        if (certResult.error.isNotEmpty) {
-          final err = certResult.error.toLowerCase();
-          if (err.contains('407') || err.contains('auth') || err.contains('denied')) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: TText('Wrong password — try again'),
-                  backgroundColor: Colors.red,
-                ),
-              );
-            }
-            continue; // loop back to credentials prompt
-          }
+        // Only loop back on an explicit proxy auth failure (HTTP 407). Never treat
+        // policy denials (HTTP 403) or network timeouts as a wrong password.
+        if (certResult.error.isNotEmpty && isProxyAuthError(certResult.error)) {
+          if (!mounted) return;
+          final msg = tl(context, 'Wrong password — try again');
+          authRetryError = '$msg (${certProbeProxy.host}:$probePort)';
+          continue; // loop back to credentials prompt with username preserved
         }
-        break; // auth succeeded or no error
+        break; // auth succeeded or non-auth error
       }
 
       // Step 4: Derive proxy name from bump cert issuer when intercepted;
@@ -2158,18 +2181,41 @@ class _DetectedProxySelection {
 
 class _CredentialsDialog extends StatefulWidget {
   final DetectedProxy proxy;
-  const _CredentialsDialog({required this.proxy});
+  final String initialUsername;
+  final String initialPasswordMode;
+  final int initialTtlMinutes;
+  final String? errorMessage;
+  final bool allowSkipCheck;
+
+  const _CredentialsDialog({
+    required this.proxy,
+    this.initialUsername = '',
+    this.initialPasswordMode = 'persistent',
+    this.initialTtlMinutes = 60,
+    this.errorMessage,
+    this.allowSkipCheck = false,
+  });
 
   @override
   State<_CredentialsDialog> createState() => _CredentialsDialogState();
 }
 
 class _CredentialsDialogState extends State<_CredentialsDialog> {
-  final _usernameCtrl = TextEditingController();
+  late final TextEditingController _usernameCtrl;
   final _passwordCtrl = TextEditingController();
-  final _ttlCtrl = TextEditingController(text: '60');
-  String _passwordMode = 'persistent';
-  int _ttlMinutes = 60;
+  late final TextEditingController _ttlCtrl;
+  late String _passwordMode;
+  late int _ttlMinutes;
+  bool _obscurePassword = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _usernameCtrl = TextEditingController(text: widget.initialUsername);
+    _passwordMode = widget.initialPasswordMode;
+    _ttlMinutes = widget.initialTtlMinutes;
+    _ttlCtrl = TextEditingController(text: '$_ttlMinutes');
+  }
 
   @override
   void dispose() {
@@ -2179,7 +2225,7 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
     super.dispose();
   }
 
-  void _submit() {
+  void _submit({bool skipVerify = false}) {
     Navigator.pop(
       context,
       _ProxyCredentials(
@@ -2187,6 +2233,7 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
         password: _passwordCtrl.text,
         passwordMode: _passwordMode,
         ttlMinutes: _ttlMinutes,
+        skipVerify: skipVerify,
       ),
     );
   }
@@ -2197,6 +2244,8 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
     final subtitle = widget.proxy.isPacOnly
         ? tl(context, 'PAC-only (dynamic routing)')
         : widget.proxy.displayName;
+    final focusPassword =
+        widget.errorMessage != null && widget.initialUsername.isNotEmpty;
     return AlertDialog(
       titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
       contentPadding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
@@ -2234,9 +2283,34 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (widget.errorMessage != null &&
+                widget.errorMessage!.isNotEmpty) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: tokens.danger.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: tokens.danger.withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.error_outline_rounded,
+                        size: 16, color: tokens.danger),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.errorMessage!,
+                        style: TextStyle(fontSize: 12, color: tokens.danger),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             TextField(
               controller: _usernameCtrl,
-              autofocus: true,
+              autofocus: !focusPassword,
               style: TextStyle(fontSize: 13, color: tokens.textPrimary),
               decoration: InputDecoration(
                 labelText: tl(context, 'Username'),
@@ -2247,12 +2321,24 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
             const SizedBox(height: 12),
             TextField(
               controller: _passwordCtrl,
-              obscureText: true,
+              autofocus: focusPassword,
+              obscureText: _obscurePassword,
               style: TextStyle(fontSize: 13, color: tokens.textPrimary),
               decoration: InputDecoration(
                 labelText: tl(context, 'Password'),
                 prefixIcon: Icon(Icons.lock_outline_rounded,
                     size: 16, color: tokens.textMuted),
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 16,
+                    color: tokens.textMuted,
+                  ),
+                  onPressed: () =>
+                      setState(() => _obscurePassword = !_obscurePassword),
+                ),
               ),
               onSubmitted: (_) => _submit(),
             ),
@@ -2306,6 +2392,11 @@ class _CredentialsDialogState extends State<_CredentialsDialog> {
           onPressed: () => Navigator.pop(context, null),
           child: const TText('Cancel'),
         ),
+        if (widget.allowSkipCheck)
+          TextButton(
+            onPressed: () => _submit(skipVerify: true),
+            child: const TText('Save without testing'),
+          ),
         FilledButton(
           onPressed: _submit,
           child: const TText('Continue'),
@@ -2414,12 +2505,14 @@ class _ProxyCredentials {
   final String password;
   final String passwordMode;
   final int ttlMinutes;
+  final bool skipVerify;
 
   const _ProxyCredentials({
     required this.username,
     required this.password,
     required this.passwordMode,
     required this.ttlMinutes,
+    this.skipVerify = false,
   });
 }
 

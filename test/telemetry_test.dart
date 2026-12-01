@@ -397,6 +397,47 @@ void main() {
     expect(second, 0);
   });
 
+  test('forwardRecentDiagnosticLogs deduplicates multi-line continuations and skips UPDATE appcast dumps',
+      () async {
+    final payloads = <Map<String, dynamic>>[];
+    telemetryPostOverride = (raw) async {
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+
+    await initTelemetry(
+      uuid: 'u-multiline',
+      level: TelemetryLevel.full,
+      versionOverride: '1.50.148',
+      osVersionOverride: 'macos 27.2',
+    );
+
+    final tmpDir = await Directory.systemTemp.createTemp('lux_telem_multi_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+    final logsDir = Directory('${tmpDir.path}/logs');
+    await logsDir.create(recursive: true);
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await File('${logsDir.path}/flutter_app.log').writeAsString(
+      '$nowIso [UPDATE] appcast fetched status=200 body={\n'
+      '  "notes": "fix: DioException toast suppression and error handling"\n'
+      '}\n'
+      '$nowIso [NET] disconnect handler error: DioException [connection error]\n'
+      'Error: SocketException: Connection refused (errno = 61), address = 127.0.0.1, port = 49344\n',
+    );
+
+    final first = await forwardRecentDiagnosticLogs(tmpDir.path);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // Only the [NET] parent + its SocketException continuation (NOT the appcast notes line!).
+    expect(first, 2);
+    final events = (payloads.single['events'] as List).cast<Map<String, dynamic>>();
+    expect(events.every((e) => !e['msg'].toString().contains('toast suppression')), isTrue);
+
+    // Second scan MUST send 0 events (continuation line keeps parent timestamp, not DateTime.now()).
+    final second = await forwardRecentDiagnosticLogs(tmpDir.path);
+    expect(second, 0);
+  });
+
   test('extractErrorMessage formats localhost DioException connectionError cleanly', () {
     final err = DioException.connectionError(
       requestOptions: RequestOptions(path: 'http://127.0.0.1:8001/proxies/cur-proxy'),

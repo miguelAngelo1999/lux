@@ -1,52 +1,68 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lux/core/core_manager.dart';
 import 'package:lux/widget/proxy_list_item.dart';
 
 void main() {
   group('Proxy error mapping logic', () {
     test('Maps HTTP 407 to authError', () {
       const err = 'upstream proxy authentication required (HTTP 407)';
-      final isAuth = err.contains('407') ||
-          err.toLowerCase().contains('auth') ||
-          err.toLowerCase().contains('denied') ||
-          err.toLowerCase().contains('rejected');
-      expect(isAuth, isTrue);
-
-      final state = isAuth ? TestState.authError : TestState.unreachable;
+      expect(isProxyAuthError(err), isTrue);
+      final state = isProxyAuthError(err) ? TestState.authError : TestState.unreachable;
       expect(state, TestState.authError);
     });
 
     test('Maps socks5 auth failure to authError', () {
       const err = 'upstream proxy denied connection (rejected username/password)';
-      final isAuth = err.contains('407') ||
-          err.toLowerCase().contains('auth') ||
-          err.toLowerCase().contains('denied') ||
-          err.toLowerCase().contains('rejected');
-      expect(isAuth, isTrue);
-
-      final state = isAuth ? TestState.authError : TestState.unreachable;
+      expect(isProxyAuthError(err), isTrue);
+      final state = isProxyAuthError(err) ? TestState.authError : TestState.unreachable;
       expect(state, TestState.authError);
     });
 
+    test('Does NOT misclassify HTTP 403/405 policy denials or x509 unknown authority as authError', () {
+      expect(
+        isProxyAuthError('upstream proxy 10.8.0.1:8082 denied connection (HTTP 403 Forbidden)'),
+        isFalse,
+      );
+      expect(
+        isProxyAuthError('upstream proxy 10.8.0.1:8082 denied connection (HTTP 405 Method Not Allowed)'),
+        isFalse,
+      );
+      expect(
+        isProxyAuthError('x509: certificate signed by unknown authority'),
+        isFalse,
+      );
+      expect(
+        isProxyAuthError('pac-dynamic: no PAC available for proxy abc (dest www.google.com)'),
+        isFalse,
+      );
+    });
+
+    test('normalizePacUrl trims and adds http:// when scheme is omitted', () {
+      expect(normalizePacUrl('  wpad/wpad.dat  '), 'http://wpad/wpad.dat');
+      expect(normalizePacUrl('10.60.0.1/proxy.pac'), 'http://10.60.0.1/proxy.pac');
+      expect(normalizePacUrl('https://pac.corp.local/p.pac'), 'https://pac.corp.local/p.pac');
+      expect(normalizePacUrl('   '), '');
+    });
+
     test('Maps certError to certError', () {
-      const isCert = true;
-      const err = 'x509: certificate signed by unknown authority';
-      final state = isCert ? TestState.certError : TestState.unreachable;
-      expect(state, TestState.certError);
+      TestState classify(bool isCert, String err) => isCert
+          ? TestState.certError
+          : (isProxyAuthError(err) ? TestState.authError : TestState.unreachable);
+
+      expect(
+        classify(true, 'x509: certificate signed by unknown authority'),
+        TestState.certError,
+      );
     });
 
     test('Maps dial timeout to unreachable with message preserved', () {
-      const err = 'dial tcp 10.10.102.240:8080: i/o timeout';
-      final isCert = false;
-      final isAuth = err.contains('407') ||
-          err.toLowerCase().contains('auth') ||
-          err.toLowerCase().contains('denied') ||
-          err.toLowerCase().contains('rejected');
-      final state = isCert
+      TestState classify(bool isCert, String err) => isCert
           ? TestState.certError
-          : (isAuth ? TestState.authError : TestState.unreachable);
+          : (isProxyAuthError(err) ? TestState.authError : TestState.unreachable);
 
-      expect(state, TestState.unreachable);
+      const err = 'dial tcp 10.10.102.240:8080: i/o timeout';
+      expect(classify(false, err), TestState.unreachable);
       expect(err, contains('i/o timeout'));
     });
   });

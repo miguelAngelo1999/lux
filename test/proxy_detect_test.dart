@@ -591,6 +591,109 @@ void main() {
       expect(core.addedPayloads, hasLength(1));
       expect(core.addedPayloads.first['name'], 'Acme Corp');
     });
+
+    testWidgets('403 policy denial does NOT falsely accuse wrong password during PAC setup', (tester) async {
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final appState = AppStateModel(ThemeMode.light, const Locale('en'));
+      final core = _FakeDetectCoreManager(
+        appState: appState,
+        proxies: [],
+        detectResult: const DetectProxyResult(
+          pacUrl: 'http://wpad/wpad.dat',
+          source: 'wpad-dns',
+          proxies: [
+            DetectedProxy(
+              host: '10.8.0.1',
+              port: '8082',
+              type: 'http',
+              pacUrl: 'http://wpad/wpad.dat',
+            ),
+          ],
+          message: '',
+        ),
+        certResult: const CertCheckResult(
+          intercepted: false,
+          error: 'upstream proxy denied connection (HTTP 403 Forbidden)',
+        ),
+      );
+
+      await tester.pumpWidget(_wrapProxiesPage(appState: appState, coreManager: core));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Detect Proxy'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Proxy'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      // Should advance straight to naming the proxy without accusing wrong password.
+      expect(find.text('Name this proxy'), findsOneWidget);
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+      expect(core.addedPayloads, hasLength(1));
+    });
+
+    testWidgets('407 retry preserves username and allows Save without testing', (tester) async {
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final appState = AppStateModel(ThemeMode.light, const Locale('en'));
+      final core = _FakeDetectCoreManager(
+        appState: appState,
+        proxies: [],
+        detectResult: const DetectProxyResult(
+          pacUrl: 'http://wpad/wpad.dat',
+          source: 'wpad-dns',
+          proxies: [
+            DetectedProxy(
+              host: '10.8.0.1',
+              port: '8082',
+              type: 'http',
+              pacUrl: 'http://wpad/wpad.dat',
+            ),
+          ],
+          message: '',
+        ),
+        certResult: const CertCheckResult(
+          intercepted: false,
+          error: 'proxy returned 407',
+        ),
+      );
+
+      await tester.pumpWidget(_wrapProxiesPage(appState: appState, coreManager: core));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Detect Proxy'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Proxy'));
+      await tester.pumpAndSettle();
+
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.at(0), 'alice.smith');
+      await tester.enterText(fields.at(1), 'badpass');
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      // Dialog stays open with inline error, preserved username, and Save without testing escape hatch.
+      expect(find.textContaining('Wrong password'), findsOneWidget);
+      expect(find.text('Save without testing'), findsOneWidget);
+      final retryUsername = tester.widget<TextField>(find.byType(TextField).at(0));
+      expect(retryUsername.controller!.text, 'alice.smith');
+
+      await tester.tap(find.text('Save without testing'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Name this proxy'), findsOneWidget);
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+      expect(core.addedPayloads, hasLength(1));
+      expect(core.addedPayloads.first['username'], 'alice.smith');
+    });
   });
 
   group('Modal theme matches Obsidian Dark & Porcelain Light', () {

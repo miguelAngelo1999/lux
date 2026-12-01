@@ -515,7 +515,9 @@
       "via": "via",
       "waiting for events": "aguardando eventos",
       "{count} selected": "{count} selecionados",
-      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} indisponível — usando {active} temporariamente; voltará automaticamente."
+      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} indisponível — usando {active} temporariamente; voltará automaticamente.",
+      "Save without testing": "Salvar sem testar",
+      "Could not reach the proxy. Check your network connection and try again.": "Não foi possível alcançar o proxy. Verifique sua conexão de rede e tente novamente."
     },
     "es": {
       "(None configured)": "(Ninguno configurado)",
@@ -1031,7 +1033,9 @@
       "via": "vía",
       "waiting for events": "esperando eventos",
       "{count} selected": "{count} seleccionados",
-      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} no disponible — usando {active} temporalmente; volverá automáticamente."
+      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} no disponible — usando {active} temporalmente; volverá automáticamente.",
+      "Save without testing": "Guardar sin probar",
+      "Could not reach the proxy. Check your network connection and try again.": "No se pudo conectar con el proxy. Comprueba tu conexión de red e inténtalo de nuevo."
     },
     "it": {
       "(None configured)": "(Nessuno configurato)",
@@ -1547,7 +1551,9 @@
       "via": "tramite",
       "waiting for events": "in attesa di eventi",
       "{count} selected": "{count} selezionati",
-      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} non disponibile — in uso temporaneo {active}; tornerà automaticamente."
+      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} non disponibile — in uso temporaneo {active}; tornerà automaticamente.",
+      "Save without testing": "Salva senza testare",
+      "Could not reach the proxy. Check your network connection and try again.": "Impossibile raggiungere il proxy. Controlla la connessione di rete e riprova."
     },
     "fil": {
       "(None configured)": "(Walang naka-configure)",
@@ -2063,7 +2069,9 @@
       "via": "sa pamamagitan ng",
       "waiting for events": "naghihintay ng event",
       "{count} selected": "{count} napili",
-      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "Hindi magamit ang {preferred} — pansamantalang ginagamit ang {active}; babalik nang kusa."
+      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "Hindi magamit ang {preferred} — pansamantalang ginagamit ang {active}; babalik nang kusa.",
+      "Save without testing": "I-save nang hindi sinusubukan",
+      "Could not reach the proxy. Check your network connection and try again.": "Hindi maabot ang proxy. Suriin ang iyong koneksyon sa network at subukan muli."
     },
     "zh": {
       "(None configured)": "（未配置）",
@@ -2579,7 +2587,9 @@
       "via": "通过",
       "waiting for events": "等待事件",
       "{count} selected": "已选 {count} 个",
-      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} 不可用 — 暂时使用 {active}，恢复后将自动切回。"
+      "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} 不可用 — 暂时使用 {active}，恢复后将自动切回。",
+      "Save without testing": "跳过测试直接保存",
+      "Could not reach the proxy. Check your network connection and try again.": "无法连接到代理服务器，请检查网络连接后重试。"
     }
   }
 }

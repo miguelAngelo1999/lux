@@ -12,6 +12,13 @@ class ReauthFailed implements Exception {
   const ReauthFailed();
 }
 
+/// Thrown by a reconnect/validation step when the proxy or PAC URL cannot be
+/// reached on the current network (as opposed to an HTTP 407 wrong password).
+class ReauthUnreachable implements Exception {
+  final String detail;
+  const ReauthUnreachable([this.detail = '']);
+}
+
 /// Dialog for creating or editing a proxy configuration.
 /// Supports HTTP, SOCKS5, and Shadowsocks proxy types.
 ///
@@ -148,6 +155,7 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
     setState(() => _isLoading = true);
 
     try {
+      final normalizedPac = normalizePacUrl(_pacUrl);
       final proxyData = <String, dynamic>{
         'name': _name.trim(),
         'server': _server.trim(),
@@ -155,7 +163,7 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
         'username': _username.trim(),
         'type': _type,
         'passwordMode': _passwordMode,
-        if (_pacUrl.trim().isNotEmpty) 'pacUrl': _pacUrl.trim(),
+        if (normalizedPac.isNotEmpty) 'pacUrl': normalizedPac,
       };
 
       // Only send the password when the user actually typed a new one. If they
@@ -223,6 +231,10 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
   String _friendlyError(Object e) {
     if (e is ReauthFailed) {
       return tl(context, 'That password didn\'t work — please try again.');
+    }
+    if (e is ReauthUnreachable) {
+      return tl(context, 'Could not reach the proxy. '
+          'Check your network connection and try again.');
     }
     if (e is DioException) {
       final code = e.response?.statusCode;

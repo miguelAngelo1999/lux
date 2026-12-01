@@ -422,10 +422,7 @@ class _ProxyListItemState extends State<ProxyListItem> {
       } else if (result.certError) {
         _state = TestState.certError;
         if (_errorMessage.isEmpty) _errorMessage = 'Certificate Untrusted';
-      } else if (result.error.contains('407') ||
-                 result.error.toLowerCase().contains('auth') ||
-                 result.error.toLowerCase().contains('denied') ||
-                 result.error.toLowerCase().contains('rejected')) {
+      } else if (isProxyAuthError(result.error)) {
         _state = TestState.authError;
       } else {
         _state = TestState.unreachable;

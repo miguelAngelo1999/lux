@@ -79,6 +79,7 @@ class WatchdogController {
 
   int restartFails = 0;
   static const int maxRestarts = 3;
+  bool _inFlight = false;
 
   Future<bool> _isCaptivePortalStillActive(
       CoreManager coreManager, AppStateModel appState) async {
@@ -109,6 +110,19 @@ class WatchdogController {
   }
 
   Future<void> tick(CoreManager coreManager, AppStateModel appState) async {
+    if (_inFlight) {
+      appLog('WATCHDOG', 'watchdog tick already in progress — skipping');
+      return;
+    }
+    _inFlight = true;
+    try {
+      await _tickInner(coreManager, appState);
+    } finally {
+      _inFlight = false;
+    }
+  }
+
+  Future<void> _tickInner(CoreManager coreManager, AppStateModel appState) async {
     if (!appState.userWantsRunning) return;
     if (coreManager.isRestartingCore) {
       appLog('WATCHDOG', 'core restart/elevation in progress — skipping tick');
@@ -362,6 +376,7 @@ class _HomeState extends State<Home>
   dynamic coreError;
   bool _quickEditMode = false;
   bool _reportedAppStart = false;
+  bool _credentialDialogOpen = false;
   final DateTime _appStartedAt = DateTime.now();
   Timer? _watchdogTimer;
   Timer? _telemetryBlackboxTimer;
@@ -974,61 +989,63 @@ class _HomeState extends State<Home>
   /// window to front and open the proxy edit dialog focused on the password
   /// field so the user can retype it. A grace timer disconnects if ignored.
   Future<void> _handleCredentialExpired(List<String> proxyIds) async {
-    await windowManager.show();
-    await windowManager.focus();
-    if (!mounted || coreManager == null) return;
-
-    final proxyId = proxyIds.first;
-
-    // Grace period: auto-disconnect after 5 minutes if left unanswered, so we
-    // don't keep hammering the proxy with a bad password.
-    bool answered = false;
-    final graceTimer = Timer(const Duration(minutes: 5), () {
-      if (!answered && mounted) {
-        coreManager?.manualStop();
-        appLog('CRED-EXPIRY', 'grace period elapsed — stopped core');
-      }
-    });
-
+    if (_credentialDialogOpen) return;
+    _credentialDialogOpen = true;
     try {
-      final detail = await coreManager!.getProxyDetail(proxyId);
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => ProxyEditDialog(
-          coreManager: coreManager!,
-          initialValue: detail,
-          focusPasswordForReauth: true,
-          // After saving, VALIDATE the new password by actually testing an
-          // authenticated request through the proxy (the /proxies/delay test),
-          // rather than doing a blind full process restart. The old code did a
-          // fire-and-forget restart() whose transient 500 (HTML error page)
-          // escaped to the global error handler as the raw "500 + firefox"
-          // message, and closed the dialog even on success/failure alike.
-          //
-          // testProxyDelay returns >=0 when the proxy authenticates and answers,
-          // and -1 on any failure (wrong password / 407 / unreachable). On -1 we
-          // throw so _save() keeps the dialog open and asks the user to retype.
-          reconnectAfterSave: () async {
-            final mgr = coreManager;
-            if (mgr == null) return;
-            // The core's updateProxy already restarted the tunnel manager with
-            // the new credentials; give it a beat to come up, then probe.
-            await Future.delayed(const Duration(milliseconds: 400));
-            final delay = await mgr.testProxyDelay(proxyId);
-            if (delay < 0) {
-              throw const ReauthFailed();
-            }
-          },
-          onSaved: () {
-            answered = true;
-          },
-        ),
-      );
+      await windowManager.show();
+      await windowManager.focus();
+      if (!mounted || coreManager == null) return;
+
+      final proxyId = proxyIds.first;
+
+      // Grace period: auto-disconnect after 5 minutes if left unanswered, so we
+      // don't keep hammering the proxy with a bad password.
+      bool answered = false;
+      final graceTimer = Timer(const Duration(minutes: 5), () {
+        if (!answered && mounted) {
+          coreManager?.manualStop();
+          appLog('CRED-EXPIRY', 'grace period elapsed — stopped core');
+        }
+      });
+
+      try {
+        final detail = await coreManager!.getProxyDetail(proxyId);
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => ProxyEditDialog(
+            coreManager: coreManager!,
+            initialValue: detail,
+            focusPasswordForReauth: true,
+            // Validate the freshly-saved credentials via testProxyDelayDetailed
+            // so only genuine 407 auth failures blame the password, while
+            // network/PAC outages report an honest unreachable message and
+            // untrusted SSL-bump CAs don't falsely accuse the password.
+            reconnectAfterSave: () async {
+              final mgr = coreManager;
+              if (mgr == null) return;
+              // The core's updateProxy already restarted the tunnel manager with
+              // the new credentials; give it a beat to come up, then probe.
+              await Future.delayed(const Duration(milliseconds: 400));
+              final res = await mgr.testProxyDelayDetailed(proxyId);
+              if (res.delay >= 0 || res.certError) return;
+              if (isProxyAuthError(res.error)) {
+                throw const ReauthFailed();
+              }
+              throw ReauthUnreachable(res.error);
+            },
+            onSaved: () {
+              answered = true;
+            },
+          ),
+        );
+      } finally {
+        answered = true;
+        graceTimer.cancel();
+      }
     } finally {
-      answered = true;
-      graceTimer.cancel();
+      _credentialDialogOpen = false;
     }
   }
 

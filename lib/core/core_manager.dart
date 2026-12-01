@@ -42,6 +42,31 @@ Future<Map<String, dynamic>> parseJson(String text) {
   return compute(_parseAndDecode, text);
 }
 
+/// Returns true ONLY when [error] clearly indicates proxy authentication failed
+/// (e.g. HTTP 407 Proxy Authentication Required or SOCKS5 credential rejection).
+/// Generic HTTP 403/405 policy blocks, x509 "unknown authority" errors, and OS
+/// "permission denied" errors MUST NOT be misclassified as wrong password.
+bool isProxyAuthError(String error) {
+  final lower = error.toLowerCase();
+  if (lower.isEmpty) return false;
+  return error.contains('407') ||
+      lower.contains('authentication required') ||
+      lower.contains('proxy authentication') ||
+      lower.contains('need auth') ||
+      lower.contains('auth failed') ||
+      lower.contains('rejected username/password') ||
+      lower.contains('invalid credentials');
+}
+
+/// Trims whitespace and prepends `http://` if the user typed a bare PAC URL
+/// such as `wpad/wpad.dat` or `10.60.0.1/proxy.pac`.
+String normalizePacUrl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  if (!trimmed.contains('://')) return 'http://$trimmed';
+  return trimmed;
+}
+
 class CoreManager {
   final String token;
   final ProcessManager? coreProcess;
@@ -1118,8 +1143,12 @@ class CoreManager {
           options: Options(receiveTimeout: const Duration(seconds: 13)));
       final delay = res.data['delay'] as int? ?? -1;
       final certError = res.data['certError'] as bool? ?? false;
+      final authError = res.data['authError'] as bool? ?? false;
       final pacOnly = res.data['pacOnly'] as bool? ?? false;
-      final error = res.data['error'] as String? ?? '';
+      var error = res.data['error'] as String? ?? '';
+      if (authError && !isProxyAuthError(error)) {
+        error = error.isEmpty ? 'authentication required (HTTP 407)' : '$error (HTTP 407)';
+      }
       if (delay < 0) {
         telem.telemetryOp(
           'proxy-test-fail',
@@ -1132,8 +1161,12 @@ class CoreManager {
         final data = e.response!.data as Map;
         final delay = data['delay'] as int? ?? -1;
         final certError = data['certError'] as bool? ?? false;
+        final authError = data['authError'] as bool? ?? false;
         final pacOnly = data['pacOnly'] as bool? ?? false;
-        final error = (data['error'] ?? data['message'] ?? e.message ?? '') as String;
+        var error = (data['error'] ?? data['message'] ?? e.message ?? '') as String;
+        if (authError && !isProxyAuthError(error)) {
+          error = error.isEmpty ? 'authentication required (HTTP 407)' : '$error (HTTP 407)';
+        }
         if (delay < 0) {
           telem.telemetryOp(
             'proxy-test-fail',
@@ -1151,10 +1184,7 @@ class CoreManager {
   /// Categorizes proxy probe errors without leaking private proxy IPs or hosts.
   String _classifyProxyError(String raw) {
     final lower = raw.toLowerCase();
-    if (lower.contains('407') ||
-        lower.contains('auth') ||
-        lower.contains('credential') ||
-        lower.contains('proxy authentication')) {
+    if (isProxyAuthError(raw)) {
       return 'auth_407';
     }
     if (lower.contains('cert') ||
