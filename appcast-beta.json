@@ -1,17 +1,17 @@
 {
-  "version": "1.50.149",
+  "version": "1.50.150",
   "channel": "beta",
-  "notes": "fix(pac,auth,telemetry): eliminate false wrong-password/unreachable PAC errors, smooth retry UX, fix log dedupe",
+  "notes": "ci(release): default macOS runner to macos-26-intel to avoid arm64 queue",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "12e23161eec2dcd731e8779bb022b5f032787fc4be4c4f48b48defea76a337cb",
-    "size": 47413936,
-    "version": "1.50.149"
+    "sha256": "1169aa57efcfd50b54a8979517b9b5093677858f184f415974b05db08dae4672",
+    "size": 47267858,
+    "version": "1.50.150"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "e9cd26f14ca7bbf825c325b69a17d5c9360140c52074fc2a67995636a3f28159",
-    "size": 26624242,
-    "version": "1.50.149"
+    "sha256": "7831e88a3e3cbaa4845e4354c455f8fe274bfa231a537b231b6325ec569dba6e",
+    "size": 26613340,
+    "version": "1.50.150"
   }
 }
