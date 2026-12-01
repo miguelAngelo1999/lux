@@ -1,17 +1,17 @@
 {
-  "version": "1.50.150",
+  "version": "1.50.151",
   "channel": "beta",
-  "notes": "ci(release): default macOS runner to macos-26-intel to avoid arm64 queue",
+  "notes": "fix(rules,telemetry): drop bypass_cn/proxy_gfw UI, add custom_rules mode, quiet RULE_REJECT/offline telemetry",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "1169aa57efcfd50b54a8979517b9b5093677858f184f415974b05db08dae4672",
-    "size": 47267858,
-    "version": "1.50.150"
+    "sha256": "96b748ff3c2e440bb1c82a6c770f65449efa6e8d2eb29239aa57ea56ca5b1706",
+    "size": 46268063,
+    "version": "1.50.151"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "7831e88a3e3cbaa4845e4354c455f8fe274bfa231a537b231b6325ec569dba6e",
-    "size": 26613340,
-    "version": "1.50.150"
+    "sha256": "c11efe873800921ed204941961df9ad1c81e9f621918dc8b453fd27ee3d278e0",
+    "size": 26230852,
+    "version": "1.50.151"
   }
 }
