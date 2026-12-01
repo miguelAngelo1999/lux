@@ -21,6 +21,7 @@ Future<void> initSystemTray({
   String selectedProxyId = '',
   String? appVersion,
   String? languageCode,
+  String? pendingUpdateVersion,
 }) async {
   final version = await _resolveTrayVersion(appVersion);
   final lang = resolveLanguageCode(languageCode ?? await readLocale());
@@ -77,16 +78,26 @@ Future<void> initSystemTray({
     ));
   }
 
+  final hasPendingUpdate =
+      pendingUpdateVersion != null && pendingUpdateVersion.isNotEmpty;
+  final updateMenuLabel = hasPendingUpdate
+      ? '⬇ ${t('Update available')} (v$pendingUpdateVersion)'
+      : t('Check for Updates…');
+
   items.addAll([
     MenuItem.separator(),
     MenuItem(key: 'open_dashboard', label: tr().trayDashboardLabel),
-    MenuItem(key: 'check_updates', label: t('Check for Updates…')),
+    MenuItem(key: 'check_updates', label: updateMenuLabel),
     MenuItem.separator(),
     MenuItem(key: 'exit_app', label: tr().exit),
   ]);
 
   await trayManager.setContextMenu(Menu(items: items));
+  final statusTip =
+      isConnected ? 'Lux — ${t('Connected')}' : 'Lux — ${t('Disconnected')}';
   await trayManager.setToolTip(
-    isConnected ? 'Lux — ${t('Connected')}' : 'Lux — ${t('Disconnected')}',
+    hasPendingUpdate
+        ? '$statusTip • ${t('Update available')} (v$pendingUpdateVersion)'
+        : statusTip,
   );
 }

@@ -276,6 +276,24 @@ Future<void> writePendingUpdateVersion(String? version) async {
   await _writePrefs(prefs);
 }
 
+/// Persists the version for which an OS/in-app update alert was already shown,
+/// so periodic background checks notify at most once per released version.
+Future<String?> readLastNotifiedUpdateVersion() async {
+  final prefs = await _readPrefs();
+  final v = prefs['lastNotifiedUpdateVersion'];
+  return v is String && v.isNotEmpty ? v : null;
+}
+
+Future<void> writeLastNotifiedUpdateVersion(String? version) async {
+  final prefs = await _readPrefs();
+  if (version == null || version.isEmpty) {
+    prefs.remove('lastNotifiedUpdateVersion');
+  } else {
+    prefs['lastNotifiedUpdateVersion'] = version;
+  }
+  await _writePrefs(prefs);
+}
+
 /// Usage-reporting level: "off", "ops" or "full". Absent means off, so a build
 /// that has never been configured reports nothing.
 Future<String> readTelemetryLevel() async {

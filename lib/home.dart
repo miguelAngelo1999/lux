@@ -18,7 +18,7 @@ import 'package:lux/util/notifier.dart';
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/telemetry.dart' as telem;
 import 'package:lux/util/updater.dart'
-    show checkForUpdate, showUpdateConfirmDialog;
+    show checkForUpdate, showUpdateConfirmDialog, updateStateNotifier;
 import 'package:flutter/services.dart';
 import 'package:lux/util/process_manager.dart';
 import 'package:lux/widget/error/core_run_error_handler.dart';
@@ -438,9 +438,41 @@ class _HomeState extends State<Home>
     }
   }
 
+  void _onUpdateStateChanged() {
+    if (!mounted) return;
+    _refreshTray();
+  }
+
+  Future<void> _handleUpdateNotificationTap() async {
+    if (!mounted) return;
+    if (_quickEditMode) {
+      setState(() => _quickEditMode = false);
+      await windowManager.setSize(const Size(800, 650));
+      await windowManager.center();
+    }
+    await windowManager.setSkipTaskbar(false);
+    await windowManager.show();
+    await windowManager.focus();
+    final cachedInfo = updateStateNotifier.value.updateInfo;
+    final info = (cachedInfo != null && cachedInfo.hasUpdate)
+        ? cachedInfo
+        : await checkForUpdate();
+    if (!mounted) return;
+    if (info != null && info.hasUpdate) {
+      await showUpdateConfirmDialog(context, info);
+    }
+  }
+
   // Reload proxy list and connection state into tray menu
   Future<void> _refreshTray() async {
-    if (coreManager == null) return;
+    final updateInfo = updateStateNotifier.value.updateInfo;
+    final pendingVersion = (updateInfo != null && updateInfo.hasUpdate)
+        ? updateInfo.latestVersion
+        : await readPendingUpdateVersion();
+    if (coreManager == null) {
+      initSystemTray(pendingUpdateVersion: pendingVersion);
+      return;
+    }
     try {
       final isStarted = await coreManager!.getIsStarted();
       final proxyList = await coreManager!.getProxyList();
@@ -448,9 +480,10 @@ class _HomeState extends State<Home>
         isConnected: isStarted,
         proxies: proxyList.proxies,
         selectedProxyId: proxyList.id,
+        pendingUpdateVersion: pendingVersion,
       );
     } catch (_) {
-      initSystemTray();
+      initSystemTray(pendingUpdateVersion: pendingVersion);
     }
   }
 
@@ -523,6 +556,8 @@ class _HomeState extends State<Home>
     _appStateForTray = appState;
     _lastTrayConnected = appState.isStarted;
     appState.addListener(_onAppStateChanged);
+    updateStateNotifier.addListener(_onUpdateStateChanged);
+    notifier.onUpdateNotificationTap = _handleUpdateNotificationTap;
     await windowManager.setPreventClose(true);
     var corePath = path.join(Paths.assetsBin.path, LuxCoreName.name);
     var curHomeDir = await getHomeDir();
@@ -1229,6 +1264,10 @@ class _HomeState extends State<Home>
     coreManager?.certPrompt.removeListener(_onCertPrompt);
     coreManager?.dispose();
     _appStateForTray?.removeListener(_onAppStateChanged);
+    updateStateNotifier.removeListener(_onUpdateStateChanged);
+    if (notifier.onUpdateNotificationTap == _handleUpdateNotificationTap) {
+      notifier.onUpdateNotificationTap = null;
+    }
     WidgetsBinding.instance.removeObserver(this);
     trayManager.removeListener(this);
     windowManager.removeListener(this);
@@ -1282,13 +1321,17 @@ class _HomeState extends State<Home>
       await windowManager.show();
       await windowManager.focus();
       try {
-        final info = await checkForUpdate();
+        final cachedInfo = updateStateNotifier.value.updateInfo;
+        final cached =
+            (cachedInfo != null && cachedInfo.hasUpdate) ? cachedInfo : null;
+        final info = cached ?? await checkForUpdate();
         if (!mounted) return;
         if (info != null && info.hasUpdate) {
           await writePendingUpdateVersion(info.latestVersion);
           if (mounted) await showUpdateConfirmDialog(context, info);
         } else {
           await writePendingUpdateVersion(null);
+          await writeLastNotifiedUpdateVersion(null);
           if (mounted) notifier.show(tl(context, 'You are up to date'));
         }
       } catch (e) {

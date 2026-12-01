@@ -4,7 +4,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lux/core/core_config.dart'
-    show shouldSkipUpdateCheck, writeLastUpdateCheckAt, writePendingUpdateVersion;
+    show
+        readLastNotifiedUpdateVersion,
+        shouldSkipUpdateCheck,
+        writeLastNotifiedUpdateVersion,
+        writeLastUpdateCheckAt,
+        writePendingUpdateVersion;
 import 'package:lux/model/app.dart';
 import 'package:lux/pages/connections_page.dart';
 import 'package:lux/pages/log_page.dart';
@@ -13,7 +18,8 @@ import 'package:lux/pages/rules_page.dart';
 import 'package:lux/pages/settings_page.dart';
 import 'package:lux/theme.dart';
 import 'package:lux/util/notifier.dart';
-import 'package:lux/util/updater.dart' show checkForUpdate, showUpdateDialog;
+import 'package:lux/util/updater.dart'
+    show UpdateInfo, checkForUpdate, showUpdateDialog;
 import 'package:lux/util/window_surface.dart';
 import 'package:lux/widget/app_header_bar.dart';
 import 'package:lux/widget/app_sidebar.dart';
@@ -39,10 +45,46 @@ class Dashboard extends StatefulWidget {
   State<Dashboard> createState() => _DashboardState();
 }
 
+/// Background update-check interval while Lux stays open in the menu bar / tray.
+const backgroundUpdateCheckInterval = Duration(hours: 2);
+
+/// Executes one background update check with per-version notification dedupe.
+///
+/// Always updates the pending-update marker (for sidebar/tray badges), clears
+/// markers when up-to-date, and invokes [onNotifyNewVersion] at most once per
+/// newly discovered version so periodic checks never nag repeatedly.
+Future<bool> runBackgroundUpdateCheck({
+  required Future<UpdateInfo?> Function() fetchUpdate,
+  required Future<void> Function() markChecked,
+  required Future<void> Function(String?) setPendingVersion,
+  required Future<String?> Function() getLastNotifiedVersion,
+  required Future<void> Function(String?) setLastNotifiedVersion,
+  required Future<void> Function(UpdateInfo info) onNotifyNewVersion,
+}) async {
+  final info = await fetchUpdate();
+  await markChecked();
+  if (info == null) return false;
+  if (!info.hasUpdate) {
+    await setPendingVersion(null);
+    await setLastNotifiedVersion(null);
+    return false;
+  }
+  await setPendingVersion(info.latestVersion);
+  final lastNotified = await getLastNotifiedVersion();
+  if (lastNotified == info.latestVersion) {
+    return false;
+  }
+  await setLastNotifiedVersion(info.latestVersion);
+  await onNotifyNewVersion(info);
+  return true;
+}
+
 class _DashboardState extends State<Dashboard> with WindowListener {
   String curProxyInfo = "";
   int _selectedTab = 0;
   String? _settingsInitialFilter;
+  Timer? _periodicUpdateTimer;
+  bool _updateCheckInFlight = false;
   late final GlobalKey<ScaffoldMessengerState> _contentMessengerKey =
       widget.contentMessengerKey ?? GlobalKey<ScaffoldMessengerState>();
 
@@ -64,38 +106,62 @@ class _DashboardState extends State<Dashboard> with WindowListener {
     super.initState();
     windowManager.addListener(this);
     _runUpdateCheck();
+    _periodicUpdateTimer = Timer.periodic(
+      backgroundUpdateCheckInterval,
+      (_) => _runUpdateCheck(isPeriodic: true),
+    );
   }
 
-  /// Checks for updates at most once every 24 hours.
-  /// Skips silently if checked recently to avoid nagging users after every launch.
-  Future<void> _runUpdateCheck() async {
-    await Future.delayed(const Duration(seconds: 15));
-    if (!mounted) return;
-
-    if (await shouldSkipUpdateCheck(minHours: 24)) return;
-
-    for (int attempt = 0; attempt < 3; attempt++) {
-      try {
-        final info = await checkForUpdate();
-        await writeLastUpdateCheckAt();
-        if (info == null || !info.hasUpdate) return;
+  /// Checks for updates on startup (15s delay) and every 2 hours while running.
+  /// Deduped per released version so each new version alerts the user once via
+  /// OS notification + in-app notice without nagging on repeated checks.
+  Future<void> _runUpdateCheck({bool isPeriodic = false}) async {
+    if (_updateCheckInFlight) return;
+    _updateCheckInFlight = true;
+    try {
+      if (!isPeriodic) {
+        await Future.delayed(const Duration(seconds: 15));
         if (!mounted) return;
-        await writePendingUpdateVersion(info.latestVersion);
-        if (!mounted) return;
-        unawaited(notifier.show(
-            'Lux ${info.latestVersion} is available. Open Lux to update.'));
-        await showUpdateDialog(context, info);
+      }
+
+      if (await shouldSkipUpdateCheck(
+          minHours: backgroundUpdateCheckInterval.inHours)) {
         return;
-      } catch (_) {
-        if (attempt < 2) {
-          await Future.delayed(Duration(seconds: 10 * (attempt + 1)));
+      }
+
+      for (int attempt = 0; attempt < 3; attempt++) {
+        try {
+          await runBackgroundUpdateCheck(
+            fetchUpdate: checkForUpdate,
+            markChecked: writeLastUpdateCheckAt,
+            setPendingVersion: writePendingUpdateVersion,
+            getLastNotifiedVersion: readLastNotifiedUpdateVersion,
+            setLastNotifiedVersion: writeLastNotifiedUpdateVersion,
+            onNotifyNewVersion: (info) async {
+              unawaited(notifier.show(
+                'Lux ${info.latestVersion} is available. Click to update.',
+                notifierPayloadNewRelease,
+              ));
+              if (mounted) {
+                await showUpdateDialog(context, info);
+              }
+            },
+          );
+          return;
+        } catch (_) {
+          if (attempt < 2) {
+            await Future.delayed(Duration(seconds: 10 * (attempt + 1)));
+          }
         }
       }
+    } finally {
+      _updateCheckInFlight = false;
     }
   }
 
   @override
   void dispose() {
+    _periodicUpdateTimer?.cancel();
     windowManager.removeListener(this);
     super.dispose();
   }
