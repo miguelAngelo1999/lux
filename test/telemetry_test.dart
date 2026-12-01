@@ -422,16 +422,23 @@ void main() {
       '$nowIso [UPDATE] appcast fetched status=200 body={\n'
       '  "notes": "fix: DioException toast suppression and error handling"\n'
       '}\n'
+      '$nowIso [WATCHDOG] offline ([ConnectivityResult.none]) — skipping restart\n'
       '$nowIso [NET] disconnect handler error: DioException [connection error]\n'
       'Error: SocketException: Connection refused (errno = 61), address = 127.0.0.1, port = 49344\n',
+    );
+    await File('${logsDir.path}/core.log').writeAsString(
+      '${jsonEncode({'level': 'warning', 'msg': '[TCP], [DENY] [RULE_REJECT] www.google-analytics.com:443 matched DOMAIN-SUFFIX:google-analytics.com → REJECT', 'time': nowIso})}\n',
     );
 
     final first = await forwardRecentDiagnosticLogs(tmpDir.path);
     await Future<void>.delayed(const Duration(milliseconds: 20));
-    // Only the [NET] parent + its SocketException continuation (NOT the appcast notes line!).
+    // Only the [NET] parent + its SocketException continuation (NOT appcast notes,
+    // NOT [WATCHDOG] offline, and NOT intentional [RULE_REJECT] blocks!).
     expect(first, 2);
     final events = (payloads.single['events'] as List).cast<Map<String, dynamic>>();
     expect(events.every((e) => !e['msg'].toString().contains('toast suppression')), isTrue);
+    expect(events.every((e) => !e['msg'].toString().contains('RULE_REJECT')), isTrue);
+    expect(events.every((e) => !e['msg'].toString().contains('[WATCHDOG] offline')), isTrue);
 
     // Second scan MUST send 0 events (continuation line keeps parent timestamp, not DateTime.now()).
     final second = await forwardRecentDiagnosticLogs(tmpDir.path);

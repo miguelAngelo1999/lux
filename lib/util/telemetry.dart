@@ -556,6 +556,9 @@ Future<int> forwardRecentDiagnosticLogs(
             if (obj is! Map) continue;
             final lvl = (obj['level'] ?? '').toString().toLowerCase();
             final m = (obj['msg'] ?? '').toString();
+            // Intentional user REJECT rules (ad/tracker blocks) are normal
+            // policy enforcement, not core errors — skip them from telemetry.
+            if (m.contains('[RULE_REJECT]')) continue;
             final isDiag = lvl == 'error' ||
                 lvl == 'fatal' ||
                 lvl == 'panic' ||
@@ -603,6 +606,8 @@ Future<int> forwardRecentDiagnosticLogs(
           if (entryTs.toUtc().isBefore(cutoff)) continue;
 
           final lower = body.toLowerCase();
+          // Routine offline watchdog skips are expected when Wi-Fi is off.
+          if (lower.startsWith('[watchdog] offline')) continue;
           final isDiag = lower.contains('failed') ||
               lower.contains('error') ||
               lower.contains('unreachable') ||

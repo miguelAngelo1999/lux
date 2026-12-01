@@ -149,10 +149,8 @@ class _State extends State<AppHeaderBar> with WindowListener {
     switch (name) {
       case "proxy_all":
         return tr().proxyAllRuleLabel;
-      case "proxy_gfw":
-        return tr().proxyGFWRuleLabel;
-      case "bypass_cn":
-        return tr().bypassCNRuleLabel;
+      case "custom_rules":
+        return tl(context, 'Custom Rules');
       case "bypass_all":
         return tr().bypassAllRuleLabel;
       case "bypass_except_proxy":
@@ -168,10 +166,8 @@ class _State extends State<AppHeaderBar> with WindowListener {
     switch (name) {
       case "proxy_all":
         return tl(context, 'Everything through the proxy');
-      case "proxy_gfw":
-        return tl(context, 'Proxy blocked sites, rest direct');
-      case "bypass_cn":
-        return tl(context, 'Direct for local sites, proxy the rest');
+      case "custom_rules":
+        return tl(context, 'Follow your custom rules, proxy the rest');
       case "bypass_all":
         return tl(context, 'Everything direct (ads still blocked)');
       case "bypass_except_proxy":
@@ -185,10 +181,8 @@ class _State extends State<AppHeaderBar> with WindowListener {
     switch (name) {
       case "proxy_all":
         return LuxGlyph.shield;
-      case "proxy_gfw":
-        return LuxGlyph.globe;
-      case "bypass_cn":
-        return LuxGlyph.home;
+      case "custom_rules":
+        return LuxGlyph.rules;
       case "bypass_all":
         return LuxGlyph.bolt;
       case "bypass_except_proxy":
@@ -202,10 +196,8 @@ class _State extends State<AppHeaderBar> with WindowListener {
     switch (name) {
       case "proxy_all":
         return Icons.shield;
-      case "proxy_gfw":
-        return Icons.public;
-      case "bypass_cn":
-        return Icons.home_outlined;
+      case "custom_rules":
+        return Icons.rule;
       case "bypass_all":
         return Icons.flash_on;
       case "bypass_except_proxy":
