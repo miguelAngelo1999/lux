@@ -1463,12 +1463,12 @@ class _ProxyListItemState extends State<ProxyListItem> {
                         style: OutlinedButton.styleFrom(
                           padding: ultraCompact
                               ? EdgeInsets.zero
-                              : const EdgeInsets.symmetric(horizontal: 7),
+                              : const EdgeInsets.symmetric(horizontal: 8),
                           minimumSize: const Size(0, 26),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           side: BorderSide(
                               color: tokens.hairlineStrong, width: 0.75),
-                          foregroundColor: tokens.textSecondary,
+                          foregroundColor: tokens.textPrimary,
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(7)),
                         ),
@@ -1476,14 +1476,18 @@ class _ProxyListItemState extends State<ProxyListItem> {
                           mainAxisSize: MainAxisSize.min,
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            LuxIcon(LuxGlyph.route,
-                                size: 11.5, color: tokens.textSecondary),
+                            LuxIcon(
+                              LuxGlyph.route,
+                              size: 14,
+                              strokeWidth: 1.75,
+                              color: tokens.teal,
+                            ),
                             if (!ultraCompact) ...[
-                              const SizedBox(width: 4),
+                              const SizedBox(width: 4.5),
                               Text(
                                 tl(context, 'PAC'),
                                 style: const TextStyle(
-                                    fontSize: 11, fontWeight: FontWeight.w400),
+                                    fontSize: 11, fontWeight: FontWeight.w500),
                               ),
                             ],
                           ],

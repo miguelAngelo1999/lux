@@ -468,25 +468,26 @@ class _LuxGlyphPainter extends CustomPainter {
         canvas.drawPath(head, p);
 
       case LuxGlyph.route:
-        // Clean split-branch routing fork (two arrows diverging upward).
+        // Wide split-branch routing fork (two 45° arrows diverging upward with
+        // generous center separation so arrowheads stay distinct at small sizes).
         final leftBranch = Path()
-          ..moveTo(12 * s, 19.5 * s)
-          ..lineTo(12 * s, 12.2 * s)
-          ..lineTo(6.2 * s, 6.4 * s);
+          ..moveTo(12 * s, 20.8 * s)
+          ..lineTo(12 * s, 13.2 * s)
+          ..lineTo(4.2 * s, 5.2 * s);
         canvas.drawPath(leftBranch, p);
         final leftHead = Path()
-          ..moveTo(6.2 * s, 10.6 * s)
-          ..lineTo(6.2 * s, 6.4 * s)
-          ..lineTo(10.4 * s, 6.4 * s);
+          ..moveTo(3.8 * s, 8.8 * s)
+          ..lineTo(3.8 * s, 4.8 * s)
+          ..lineTo(7.8 * s, 4.8 * s);
         canvas.drawPath(leftHead, p);
         final rightBranch = Path()
-          ..moveTo(12 * s, 12.2 * s)
-          ..lineTo(17.8 * s, 6.4 * s);
+          ..moveTo(12 * s, 13.2 * s)
+          ..lineTo(19.8 * s, 5.2 * s);
         canvas.drawPath(rightBranch, p);
         final rightHead = Path()
-          ..moveTo(13.6 * s, 6.4 * s)
-          ..lineTo(17.8 * s, 6.4 * s)
-          ..lineTo(17.8 * s, 10.6 * s);
+          ..moveTo(16.2 * s, 4.8 * s)
+          ..lineTo(20.2 * s, 4.8 * s)
+          ..lineTo(20.2 * s, 8.8 * s);
         canvas.drawPath(rightHead, p);
 
       case LuxGlyph.globe:
