@@ -36,11 +36,21 @@ on:
         required: false
         default: false
         type: boolean
+      macos_runner:
+        description: "GitHub macOS runner image"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26-intel
+          - macos-latest
 
 jobs:
   prepare-cores:
     name: Prepare Version & Go Cores
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     outputs:
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
@@ -111,7 +121,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/go-legacy-1.26
-          key: go-legacy-1.26-v1-${{ hashFiles('lux/scripts/setup_legacy_go.sh') }}
+          key: go-legacy-1.26-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lux/scripts/setup_legacy_go.sh') }}
 
       - name: Build Win7-11 + macOS 11+ Go cores
         id: build-cores
@@ -170,7 +180,7 @@ jobs:
   build-macos:
     name: Build macOS Universal DMG
     needs: prepare-cores
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     env:
       LUX_VERSION: ${{ needs.prepare-cores.outputs.version }}
       LUX_CHANNEL: ${{ needs.prepare-cores.outputs.channel }}
