@@ -36,11 +36,19 @@ on:
         required: false
         default: false
         type: boolean
+      macos_runner:
+        description: "GitHub macOS runner image (macos-26-intel avoids arm64 queue)"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-latest
 
 jobs:
   prepare-cores:
     name: Prepare Version & Go Cores
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     outputs:
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
@@ -111,7 +119,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/go-legacy-1.26
-          key: go-legacy-1.26-v1-${{ hashFiles('lux/scripts/setup_legacy_go.sh') }}
+          key: go-legacy-1.26-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lux/scripts/setup_legacy_go.sh') }}
 
       - name: Build Win7-11 + macOS 11+ Go cores
         id: build-cores
@@ -170,7 +178,7 @@ jobs:
   build-macos:
     name: Build macOS Universal DMG
     needs: prepare-cores
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     env:
       LUX_VERSION: ${{ needs.prepare-cores.outputs.version }}
       LUX_CHANNEL: ${{ needs.prepare-cores.outputs.channel }}
