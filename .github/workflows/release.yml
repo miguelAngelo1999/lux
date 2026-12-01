@@ -37,20 +37,18 @@ on:
         default: false
         type: boolean
       macos_runner:
-        description: "GitHub macOS runner image"
+        description: "GitHub macOS runner image (macos-26-intel avoids arm64 queue)"
         required: false
-        default: "macos-15"
+        default: "macos-26-intel"
         type: choice
         options:
-          - macos-15
-          - macos-15-intel
           - macos-26-intel
           - macos-latest
 
 jobs:
   prepare-cores:
     name: Prepare Version & Go Cores
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     outputs:
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
@@ -180,7 +178,7 @@ jobs:
   build-macos:
     name: Build macOS Universal DMG
     needs: prepare-cores
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     env:
       LUX_VERSION: ${{ needs.prepare-cores.outputs.version }}
       LUX_CHANNEL: ${{ needs.prepare-cores.outputs.channel }}
