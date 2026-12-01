@@ -1,17 +1,17 @@
 {
-  "version": "1.50.148",
+  "version": "1.50.149",
   "channel": "beta",
-  "notes": "Fix split-VPN DNS, direct routing, MITM TLS fallback",
+  "notes": "fix(pac,auth,telemetry): eliminate false wrong-password/unreachable PAC errors, smooth retry UX, fix log dedupe",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "9060eab430c49482d209a4138c062ab715e2181827c84f6264a28e6fcf649020",
-    "size": 47373984,
-    "version": "1.50.148"
+    "sha256": "12e23161eec2dcd731e8779bb022b5f032787fc4be4c4f48b48defea76a337cb",
+    "size": 47413936,
+    "version": "1.50.149"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "7367264df049c138ea079a183f35a2aa7f9d9ccfc78c6f5bf153ead0cefc3d1e",
-    "size": 26572213,
-    "version": "1.50.148"
+    "sha256": "e9cd26f14ca7bbf825c325b69a17d5c9360140c52074fc2a67995636a3f28159",
+    "size": 26624242,
+    "version": "1.50.149"
   }
 }

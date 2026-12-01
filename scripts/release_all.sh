@@ -387,7 +387,7 @@ build_windows_github() {
 
   local TMP_DIR
   TMP_DIR="$(mktemp -d /tmp/lux_gh_win_XXXXXX)"
-  trap 'rm -rf "$TMP_DIR"' RETURN
+  trap 'rm -rf "${TMP_DIR:-}"; trap - RETURN' RETURN
 
   # 1. Bundle Mac-cross-compiled Windows cores (Win7-11 lux_core.exe + lux_win7.exe)
   mkdir -p "$TMP_DIR/cores" "$TMP_DIR/dl"
