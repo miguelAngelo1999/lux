@@ -89,9 +89,15 @@ class CoreManager {
   final void Function(String msg)? _showNotification;
 
   final dio = Dio();
+  /// Dedicated lightweight Dio client for `/ping` and `/manager` health probes
+  /// so heavy or slow requests (start, check-cert, detect, proxy selection)
+  /// can never saturate the connection pool and falsely trigger the watchdog.
+  final _healthDio = Dio();
   var needRestart = false;
   bool _isRestartingCore = false;
   bool get isRestartingCore => _isRestartingCore;
+  bool _isStartingCore = false;
+  bool get isStartingCore => _isStartingCore;
 
   /// True only while an interactive Windows UAC prompt is actively expected
   /// during startup (never set on the zero-UAC `LuxCoreService` fast path).
@@ -176,10 +182,13 @@ class CoreManager {
     dio.transformer = BackgroundTransformer()..jsonDecodeCallback = parseJson;
     dio.options.receiveTimeout = const Duration(seconds: 10);
 
-    // Bypass system proxy for localhost API calls to lux_core.
+    // Bypass system proxy for localhost API calls to lux_core, and raise
+    // maxConnectionsPerHost above Dart's default 6 so concurrent UI/cert/PAC
+    // requests never queue behind each other and cascade into 10s timeouts.
     dio.httpClientAdapter = IOHttpClientAdapter(
       createHttpClient: () {
         final client = HttpClient();
+        client.maxConnectionsPerHost = 32;
         client.findProxy = (uri) {
           if (uri.host == '127.0.0.1' || uri.host == 'localhost') {
             return 'DIRECT';
@@ -196,6 +205,21 @@ class CoreManager {
         HttpHeaders.authorizationHeader: 'Bearer $token',
       };
       options.headers.addAll(customHeaders);
+      return handler.next(options);
+    }));
+
+    _healthDio.options.receiveTimeout = const Duration(seconds: 6);
+    _healthDio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        client.maxConnectionsPerHost = 8;
+        client.findProxy = (_) => 'DIRECT';
+        return client;
+      },
+    );
+    _healthDio.interceptors.add(InterceptorsWrapper(onRequest:
+        (RequestOptions options, RequestInterceptorHandler handler) async {
+      options.headers[HttpHeaders.authorizationHeader] = 'Bearer $token';
       return handler.next(options);
     }));
 
@@ -778,82 +802,116 @@ class CoreManager {
     }
   }
 
+  /// Formats Dio and core errors into a concise single-line log string so
+  /// logs and telemetry never fill with multi-sentence Dio boilerplate.
+  static String formatCoreError(Object e) {
+    if (e is DioException) {
+      final req = e.requestOptions;
+      final status = e.response?.statusCode;
+      final path = req.uri.path;
+      if (status != null) {
+        final data = e.response?.data;
+        final msg = data is Map ? (data['message'] ?? data['error']) : null;
+        return 'HTTP $status ${req.method} $path${msg != null ? ': $msg' : ''}';
+      }
+      switch (e.type) {
+        case DioExceptionType.receiveTimeout:
+          final sec = req.receiveTimeout?.inSeconds ?? 0;
+          return 'receiveTimeout(${sec}s) ${req.method} $path';
+        case DioExceptionType.sendTimeout:
+          return 'sendTimeout ${req.method} $path';
+        case DioExceptionType.connectionTimeout:
+          return 'connectionTimeout ${req.method} $path';
+        case DioExceptionType.connectionError:
+          return 'connectionError ${req.method} $path';
+        default:
+          return 'DioException(${e.type.name}) ${req.method} $path';
+      }
+    }
+    return e.toString();
+  }
+
   /// Start the proxy. Retries up to 3 times on 500 (lux_core still initialising)
   /// with exponential backoff: 1s, 2s, 4s.
   ///
   /// On Windows, checks the current proxy mode and elevates `lux_core.exe`
   /// live when TUN/Mixed mode is selected while the core is not elevated.
   Future<void> start() async {
-    if (_isWindows && coreProcess != null) {
-      ProxyMode proxyMode;
-      try {
-        final setting = await getSetting();
-        proxyMode = setting.mode;
-      } catch (_) {
-        proxyMode = await _readProxyMode();
-      }
-      await _ensureWindowsCoreElevation(targetMode: proxyMode);
-    }
-
-    // Checksum of the CA bundle before the core rebuilds it on start.
-    final caBefore = await caBundleChecksum();
-    bool retriedElevation = false;
-
-    for (int attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await dio.post('$baseHttpUrl/manager/start',
-            options: Options(
-              sendTimeout: const Duration(seconds: 10),
-              receiveTimeout: const Duration(seconds: 15),
-            ));
-        // Refresh OS compatibility metadata so live runtime adaptations
-        // (e.g. Wintun -> System Proxy auto-fallback on Windows 7) surface
-        // immediately in the UI.
-        await refreshOsCompat();
-        // The core rebuilds the bundle inside /manager/start. Node/Electron
-        // apps read it only at launch, so if it changed, tell the user to
-        // restart the ones already open.
-        unawaited(_notifyIfCaBundleChanged(caBefore));
-        // Set HTTP_PROXY/HTTPS_PROXY + NODE_EXTRA_CA_CERTS so Node/Electron
-        // tools (Antigravity, VS Code, npm, …) route through lux. Done here —
-        // the single funnel every start path goes through (toggle, tray,
-        // auto-connect, watchdog, wake) — so it can never be missed. Fire and
-        // forget: a slow launchctl/powershell call must not delay start.
-        unawaited(applyProxyEnv());
-        // Offer to trust the proxy's bump CA if the system does not trust it
-        // yet. Silent when already trusted, when the proxy needs a login we
-        // do not have, or when the user already skipped it this session.
-        unawaited(checkCertTrustOnConnect());
-        telem.telemetryOp('connect', 'tunnel started');
-        // Flush any crash/error telemetry buffered while core was offline.
-        unawaited(telem.flushTelemetry());
-        return; // success
-      } on DioException catch (e) {
-        final status = e.response?.statusCode;
-        if (_isWindows &&
-            coreProcess != null &&
-            !retriedElevation &&
-            isNotElevatedError(e)) {
-          retriedElevation = true;
-          appLog('CORE',
-              'start() received 403 NotElevated — elevating lux_core and retrying');
-          await _restartCoreElevatedWithRecovery();
-          await _writeServiceDeclined(false);
-          appState.updateWindowsLimitedMode(false);
-          continue;
+    _isStartingCore = true;
+    try {
+      if (_isWindows && coreProcess != null) {
+        ProxyMode proxyMode;
+        try {
+          final setting = await getSetting();
+          proxyMode = setting.mode;
+        } catch (_) {
+          proxyMode = await _readProxyMode();
         }
-        if (status == 500 && attempt < 3) {
-          // lux_core may still be initialising — wait and retry
-          appLog('CORE', 'start() got 500, retrying in ${attempt}s (attempt $attempt/3)');
-          await Future.delayed(Duration(seconds: attempt));
-          continue;
-        }
-        telem.telemetryError(
-          'core-start-failed',
-          'start() failed (status=$status): ${e.message ?? e.type}',
-        );
-        rethrow;
+        await _ensureWindowsCoreElevation(targetMode: proxyMode);
       }
+
+      // Checksum of the CA bundle before the core rebuilds it on start.
+      final caBefore = await caBundleChecksum();
+      bool retriedElevation = false;
+
+      for (int attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await dio.post('$baseHttpUrl/manager/start',
+              options: Options(
+                sendTimeout: const Duration(seconds: 10),
+                receiveTimeout: const Duration(seconds: 25),
+              ));
+          // Refresh OS compatibility metadata so live runtime adaptations
+          // (e.g. Wintun -> System Proxy auto-fallback on Windows 7) surface
+          // immediately in the UI.
+          await refreshOsCompat();
+          // The core rebuilds the bundle inside /manager/start. Node/Electron
+          // apps read it only at launch, so if it changed, tell the user to
+          // restart the ones already open.
+          unawaited(_notifyIfCaBundleChanged(caBefore));
+          // Set HTTP_PROXY/HTTPS_PROXY + NODE_EXTRA_CA_CERTS so Node/Electron
+          // tools (Antigravity, VS Code, npm, …) route through lux. Done here —
+          // the single funnel every start path goes through (toggle, tray,
+          // auto-connect, watchdog, wake) — so it can never be missed. Fire and
+          // forget: a slow launchctl/powershell call must not delay start.
+          unawaited(applyProxyEnv());
+          // Offer to trust the proxy's bump CA if the system does not trust it
+          // yet. Silent when already trusted, when the proxy needs a login we
+          // do not have, or when the user already skipped it this session.
+          unawaited(checkCertTrustOnConnect());
+          telem.telemetryOp('connect', 'tunnel started');
+          // Flush any crash/error telemetry buffered while core was offline.
+          unawaited(telem.flushTelemetry());
+          return; // success
+        } on DioException catch (e) {
+          final status = e.response?.statusCode;
+          if (_isWindows &&
+              coreProcess != null &&
+              !retriedElevation &&
+              isNotElevatedError(e)) {
+            retriedElevation = true;
+            appLog('CORE',
+                'start() received 403 NotElevated — elevating lux_core and retrying');
+            await _restartCoreElevatedWithRecovery();
+            await _writeServiceDeclined(false);
+            appState.updateWindowsLimitedMode(false);
+            continue;
+          }
+          if (status == 500 && attempt < 3) {
+            // lux_core may still be initialising — wait and retry
+            appLog('CORE', 'start() got 500, retrying in ${attempt}s (attempt $attempt/3)');
+            await Future.delayed(Duration(seconds: attempt));
+            continue;
+          }
+          telem.telemetryError(
+            'core-start-failed',
+            'start() failed (status=$status): ${formatCoreError(e)}',
+          );
+          rethrow;
+        }
+      }
+    } finally {
+      _isStartingCore = false;
     }
   }
 
@@ -915,9 +973,11 @@ class CoreManager {
       if (!cert.intercepted || cert.pem.isEmpty) return;
 
       // Pre-check: if already installed in system root store, do not show prompt / mark healthy
-      final thumbprint = extractCertThumbprintSha1(cert.pem);
-      if (thumbprint != null && await isCertInSystemStore(thumbprint: thumbprint)) {
-        appLog('CERT', 'proxy ${item.name} CA ($thumbprint) already in system root store; skipping prompt');
+      if (await isCertInSystemStore(pem: cert.pem)) {
+        appLog('CERT', 'proxy ${item.name} CA already in system root store; syncing core roots');
+        try {
+          await installCert(cert.pem);
+        } catch (_) {}
         return;
       }
 
@@ -935,24 +995,57 @@ class CoreManager {
         cert: cert,
       );
     } catch (e) {
-      appLog('CERT', 'connect-time cert check skipped: $e');
+      appLog('CERT', 'connect-time cert check skipped: ${formatCoreError(e)}');
     }
   }
 
-  /// Installs the CA from [req] using the proven CLI installer method and re-checks.
+  /// Installs and trusts an upstream proxy CA certificate (single or bundle).
+  ///
+  /// When `lux_core` is already elevated (e.g. Windows `LuxCoreService` SYSTEM
+  /// or macOS root daemon), calls `POST /proxies/install-cert` first — zero UAC
+  /// prompt, installs all certificates in the bundle as DER `.cer`, updates
+  /// `proxy_ca_bundle.pem`, Firefox Enterprise Roots, and Go's in-memory roots.
+  ///
+  /// Falls back cleanly to elevated OS CLI installation (`trustProxyCertificate`)
+  /// when `lux_core` is running non-elevated, then notifies `lux_core` so its
+  /// in-memory root pool and `URLTest` trust the new CA immediately.
+  Future<void> trustAndInstallProxyCert({
+    required String proxyHost,
+    required String pem,
+  }) async {
+    bool coreElevated = false;
+    try {
+      coreElevated = await isCoreAdmin();
+    } catch (_) {}
+
+    if (coreElevated) {
+      try {
+        await installCert(pem);
+        return;
+      } catch (e) {
+        appLog('CERT', 'elevated core installCert failed (${formatCoreError(e)}); falling back to OS prompt');
+      }
+    }
+
+    await trustProxyCertificate(proxyHost: proxyHost, pem: pem);
+
+    // Sync lux_core's in-memory roots and proxy_ca_bundle.pem so URLTest and
+    // Node/Electron apps trust the newly installed CA immediately.
+    try {
+      await installCert(pem);
+    } catch (e) {
+      appLog('CERT', 'post-trust core root sync note: ${formatCoreError(e)}');
+    }
+  }
+
+  /// Installs the CA from [req] and re-checks trust.
   /// Returns true when the system now trusts the proxy certificate.
   Future<bool> trustCertFromPrompt(CertPromptRequest req) async {
-    // 1. Execute proven CLI trust installation
-    await trustProxyCertificate(proxyHost: req.server, pem: req.cert.pem);
-
-    // 2. Notify lux_core in-memory pool so Go immediately trusts the new root
-    try {
-      await installCert(req.cert.pem);
-    } catch (_) {}
+    await trustAndInstallProxyCert(proxyHost: req.server, pem: req.cert.pem);
 
     await Future.delayed(const Duration(milliseconds: 500));
 
-    // 3. Immediately re-test the proxy connection
+    // Re-test the proxy connection so the proxy list updates immediately
     try {
       await getProxyDelay(req.proxyId);
     } catch (_) {}
@@ -974,10 +1067,10 @@ class CoreManager {
   }
 
   Future<bool> getIsStarted() async {
-    final managerRes = await dio.get('$baseHttpUrl/manager',
+    final managerRes = await _healthDio.get('$baseHttpUrl/manager',
         options: Options(
-          sendTimeout: const Duration(seconds: 10),
-          receiveTimeout: const Duration(seconds: 10),
+          sendTimeout: const Duration(seconds: 5),
+          receiveTimeout: const Duration(seconds: 6),
         ));
     var isStarted = managerRes.data['isStarted'];
     if (isStarted is bool) {
@@ -1203,7 +1296,11 @@ class CoreManager {
   }
 
   Future<void> selectProxy(String id) async {
-    await dio.post('$baseHttpUrl/selected/proxy', data: {'id': id});
+    await dio.post(
+      '$baseHttpUrl/selected/proxy',
+      data: {'id': id},
+      options: Options(receiveTimeout: const Duration(seconds: 15)),
+    );
   }
 
   // ── Auto-switch ────────────────────────────────────────────────────────────
@@ -1432,7 +1529,7 @@ class CoreManager {
 
   Future<bool> isAlive() async {
     try {
-      final res = await dio.get('$baseHttpUrl/ping',
+      final res = await _healthDio.get('$baseHttpUrl/ping',
           options: Options(
             sendTimeout: const Duration(seconds: 2),
             receiveTimeout: const Duration(seconds: 2),
@@ -1578,12 +1675,16 @@ class CoreManager {
     String username = '',
     String password = '',
   }) async {
-    final res = await dio.post('$baseHttpUrl/proxies/check-cert', data: {
-      'server': server,
-      'port': port,
-      'username': username,
-      'password': password,
-    });
+    final res = await dio.post(
+      '$baseHttpUrl/proxies/check-cert',
+      data: {
+        'server': server,
+        'port': port,
+        'username': username,
+        'password': password,
+      },
+      options: Options(receiveTimeout: const Duration(seconds: 25)),
+    );
     return CertCheckResult.fromJson(res.data as Map<String, dynamic>);
   }
 
@@ -1604,10 +1705,14 @@ class CoreManager {
     return null;
   }
 
-  /// Installs a PEM certificate to the System Keychain via lux_core (runs as root).
+  /// Installs a PEM certificate (single or bundle) to the system trust store via lux_core.
   Future<void> installCert(String pem) async {
     try {
-      final res = await dio.post('$baseHttpUrl/proxies/install-cert', data: {'pem': pem});
+      final res = await dio.post(
+        '$baseHttpUrl/proxies/install-cert',
+        data: {'pem': pem},
+        options: Options(receiveTimeout: const Duration(seconds: 25)),
+      );
       if (res.data is Map && res.data['success'] != true) {
         throw Exception(res.data['error'] ?? 'cert install failed');
       }
@@ -1615,6 +1720,9 @@ class CoreManager {
       final data = e.response?.data;
       if (data is Map && data['error'] != null) {
         throw Exception(data['error'].toString().trim());
+      }
+      if (data is Map && data['message'] != null) {
+        throw Exception(data['message'].toString().trim());
       }
       rethrow;
     }

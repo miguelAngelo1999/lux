@@ -10,21 +10,69 @@ class CertTrustException implements Exception {
   String toString() => message;
 }
 
-/// Extracts the 40-character uppercase hexadecimal SHA-1 thumbprint of an X.509
-/// certificate from its PEM representation.
-String? extractCertThumbprintSha1(String pem) {
-  try {
-    final lines = pem
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty && !l.startsWith('-----'))
-        .join('');
-    if (lines.isEmpty) return null;
-    final bytes = base64Decode(lines);
-    return sha1.convert(bytes).toString().toUpperCase();
-  } catch (_) {
-    return null;
+final _pemCertRegex = RegExp(
+  r'-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----',
+);
+
+/// Splits a PEM string (single cert or multi-cert bundle) into individual
+/// canonical PEM certificate blocks.
+List<String> splitPemCertificates(String pem) {
+  final matches = _pemCertRegex.allMatches(pem);
+  final out = <String>[];
+  for (final m in matches) {
+    final body = (m.group(1) ?? '').replaceAll(RegExp(r'\s+'), '');
+    if (body.isEmpty) continue;
+    final chunked =
+        RegExp(r'.{1,64}').allMatches(body).map((c) => c.group(0)!).join('\n');
+    out.add('-----BEGIN CERTIFICATE-----\n$chunked\n-----END CERTIFICATE-----\n');
   }
+  return out;
+}
+
+/// Decodes every certificate in a PEM string (single or bundle) into raw DER
+/// byte arrays. Invalid blocks are skipped.
+List<List<int>> decodePemCertificatesDer(String pem) {
+  final out = <List<int>>[];
+  final matches = _pemCertRegex.allMatches(pem);
+  for (final m in matches) {
+    final body = (m.group(1) ?? '').replaceAll(RegExp(r'\s+'), '');
+    if (body.isEmpty) continue;
+    try {
+      out.add(base64Decode(body));
+    } catch (_) {}
+  }
+  if (out.isEmpty) {
+    // Fallback for raw base64 without PEM headers
+    try {
+      final raw = pem
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty && !l.startsWith('-----'))
+          .join('');
+      if (raw.isNotEmpty) {
+        out.add(base64Decode(raw));
+      }
+    } catch (_) {}
+  }
+  return out;
+}
+
+/// Extracts uppercase hexadecimal SHA-1 thumbprints for every X.509 certificate
+/// present in [pem] (handles both single certificates and multi-cert bundles).
+List<String> extractAllCertThumbprintsSha1(String pem) {
+  return decodePemCertificatesDer(pem)
+      .map((bytes) => sha1.convert(bytes).toString().toUpperCase())
+      .toList();
+}
+
+/// Extracts the 40-character uppercase hexadecimal SHA-1 thumbprint of an X.509
+/// certificate from its PEM representation. For multi-certificate bundles
+/// (e.g. intermediate + root), returns the last certificate's thumbprint
+/// (typically the root CA).
+String? extractCertThumbprintSha1(String pem) {
+  final all = extractAllCertThumbprintsSha1(pem);
+  if (all.isEmpty) return null;
+  return all.last;
 }
 
 /// Directly fetches the CA certificate from the upstream proxy via plain HTTP,
@@ -74,35 +122,44 @@ Future<String?> fetchRootCaPem(String proxyHost) async {
   return null;
 }
 
-/// Checks whether the certificate is already installed in the system root store:
+/// Checks whether the certificate (or root CA of a PEM bundle) is already
+/// installed in the system root store:
 /// - Windows: Cert:\LocalMachine\Root
 /// - macOS: /Library/Keychains/System.keychain
 Future<bool> isCertInSystemStore({String? pem, String? thumbprint}) async {
-  final sha1Hex = thumbprint ?? (pem != null ? extractCertThumbprintSha1(pem) : null);
-  if (sha1Hex == null || sha1Hex.isEmpty) return false;
+  final candidates = <String>[];
+  if (thumbprint != null && thumbprint.isNotEmpty) {
+    candidates.add(thumbprint.toUpperCase());
+  } else if (pem != null && pem.isNotEmpty) {
+    // Check in reverse order so the root CA (last in standard chain order) is checked first.
+    candidates.addAll(extractAllCertThumbprintsSha1(pem).reversed);
+  }
+  if (candidates.isEmpty) return false;
 
   try {
     if (Platform.isWindows) {
-      // Try certutil.exe first — works identically on Windows 7 (PowerShell 2.0)
-      // through Windows 11 and is much faster than spawning PowerShell.
-      final cuRes = await Process.run('certutil.exe', [
-        '-verifystore',
-        'Root',
-        sha1Hex,
-      ]);
-      if (cuRes.exitCode == 0) {
-        return true;
-      }
-      final res = await Process.run('powershell.exe', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        '@(Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { \$_.Thumbprint -eq "$sha1Hex" }).Count',
-      ]);
-      if (res.exitCode == 0) {
-        final count = int.tryParse((res.stdout as String).trim()) ?? 0;
-        return count > 0;
+      for (final sha1Hex in candidates) {
+        // Try certutil.exe first — works identically on Windows 7 (PowerShell 2.0)
+        // through Windows 11 and is much faster than spawning PowerShell.
+        final cuRes = await Process.run('certutil.exe', [
+          '-verifystore',
+          'Root',
+          sha1Hex,
+        ]);
+        if (cuRes.exitCode == 0) {
+          return true;
+        }
+        final res = await Process.run('powershell.exe', [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          '@(Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object { \$_.Thumbprint -eq "$sha1Hex" }).Count',
+        ]);
+        if (res.exitCode == 0) {
+          final count = int.tryParse((res.stdout as String).trim()) ?? 0;
+          if (count > 0) return true;
+        }
       }
     } else if (Platform.isMacOS) {
       final res = await Process.run('/usr/bin/security', [
@@ -113,7 +170,9 @@ Future<bool> isCertInSystemStore({String? pem, String? thumbprint}) async {
       ]);
       if (res.exitCode == 0) {
         final out = (res.stdout as String).toUpperCase();
-        return out.contains(sha1Hex.toUpperCase());
+        for (final sha1Hex in candidates) {
+          if (out.contains(sha1Hex)) return true;
+        }
       }
     }
   } catch (e) {
@@ -122,8 +181,8 @@ Future<bool> isCertInSystemStore({String? pem, String? thumbprint}) async {
   return false;
 }
 
-/// Implements the proven CLI installer script method to trust the CA certificate
-/// on Windows and macOS.
+/// Implements the elevated CLI installer method to trust one or more CA
+/// certificates (including multi-cert PEM bundles) on Windows and macOS.
 Future<void> trustProxyCertificate({
   required String proxyHost,
   String? pem,
@@ -144,58 +203,54 @@ Future<void> trustProxyCertificate({
     );
   }
 
-  final thumbprint = extractCertThumbprintSha1(certPem);
+  final derCerts = decodePemCertificatesDer(certPem);
+  if (derCerts.isEmpty) {
+    throw CertTrustException('Proxy returned invalid certificate data.');
+  }
+  final thumbprints = derCerts
+      .map((b) => sha1.convert(b).toString().toUpperCase())
+      .toList();
 
   // 2. Pre-check: if already installed in system root store, nothing to do
-  if (thumbprint != null && await isCertInSystemStore(thumbprint: thumbprint)) {
-    debugPrint('[CertTrust] Pre-check: certificate $thumbprint already in system store');
+  if (await isCertInSystemStore(pem: certPem)) {
+    debugPrint('[CertTrust] Pre-check: certificate ${thumbprints.last} already in system store');
     return;
   }
 
   // 3. Platform-specific trust installation
+  final stamp = DateTime.now().millisecondsSinceEpoch;
   if (Platform.isWindows) {
-    // Proven CLI Installer Script Method:
-    // Write a temporary .ps1 file to disk instead of inlining or piping
+    // Write each certificate individually as raw DER (.cer) so certutil.exe and
+    // Import-Certificate reliably install every cert in a multi-cert CA bundle
+    // on Windows 7 through Windows 11.
     final tempDir = Directory.systemTemp.path;
-    final scriptFile = File('$tempDir\\lux_trust_ca_${DateTime.now().millisecondsSinceEpoch}.ps1');
-    final escapedPem = certPem.replaceAll("'", "''");
-
-    final ps1Content = '''
-\$wc = New-Object System.Net.WebClient
-\$wc.Proxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
-\$caUrl = "http://$host/root-ca"
-\$tmpCert = "\$env:TEMP\\upstream-proxy-ca.crt"
-\$pemContent = @'
-$escapedPem
-'@
-if (\$pemContent.Trim().Length -gt 0) {
-    [System.IO.File]::WriteAllText(\$tmpCert, \$pemContent)
-} else {
-    try {
-        \$wc.DownloadFile(\$caUrl, \$tmpCert)
-    } catch {
-        \$caUrl = "http://$host:9876/download/cas"
-        \$wc.DownloadFile(\$caUrl, \$tmpCert)
-    }
-}
-if (Test-Path \$tmpCert) {
-    & certutil.exe -addstore -f "Root" \$tmpCert | Out-Null
-    if (\$LASTEXITCODE -ne 0) {
-        Import-Certificate -FilePath \$tmpCert -CertStoreLocation "Cert:\\LocalMachine\\Root" -ErrorAction Stop
-    }
-    Remove-Item -Force \$tmpCert
-}
-''';
-
-    await scriptFile.writeAsString(ps1Content);
+    final certFiles = <File>[];
+    final scriptFile = File('$tempDir\\lux_trust_ca_$stamp.ps1');
 
     try {
+      final psLines = <String>[
+        '\$ErrorActionPreference = "Stop"',
+      ];
+      for (int i = 0; i < derCerts.length; i++) {
+        final cerFile = File('$tempDir\\lux_upstream_ca_${stamp}_$i.cer');
+        await cerFile.writeAsBytes(derCerts[i], flush: true);
+        certFiles.add(cerFile);
+        final escapedPath = cerFile.path.replaceAll("'", "''");
+        psLines.add('''
+& certutil.exe -addstore -f "Root" '$escapedPath' | Out-Null
+if (\$LASTEXITCODE -ne 0) {
+    Import-Certificate -FilePath '$escapedPath' -CertStoreLocation "Cert:\\LocalMachine\\Root" -ErrorAction Stop | Out-Null
+}''');
+      }
+      await scriptFile.writeAsString(psLines.join('\n'), flush: true);
+
+      final escapedScriptPath = scriptFile.path.replaceAll("'", "''");
       final res = await Process.run('powershell.exe', [
         '-NoProfile',
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        'Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File \\"${scriptFile.path}\\"" -Wait',
+        "Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','$escapedScriptPath') -Wait",
       ]);
 
       final stdout = (res.stdout as String? ?? '').toLowerCase();
@@ -211,15 +266,20 @@ if (Test-Path \$tmpCert) {
       }
 
       // Verify certificate presence in store
-      if (thumbprint != null) {
-        final verified = await isCertInSystemStore(thumbprint: thumbprint);
-        if (!verified && res.exitCode != 0) {
-          throw CertTrustException(
-            'Administrative privileges are required to trust the proxy certificate. Please try again and accept the prompt.',
-          );
-        }
+      final verified = await isCertInSystemStore(pem: certPem);
+      if (!verified) {
+        throw CertTrustException(
+          res.exitCode != 0
+              ? 'Administrative privileges are required to trust the proxy certificate. Please try again and accept the prompt.'
+              : 'Certificate could not be verified in the Windows Trusted Root store. Please try again.',
+        );
       }
     } finally {
+      for (final f in certFiles) {
+        try {
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
       try {
         if (await scriptFile.exists()) {
           await scriptFile.delete();
@@ -227,15 +287,21 @@ if (Test-Path \$tmpCert) {
       } catch (_) {}
     }
   } else if (Platform.isMacOS) {
-    final tmpCert = File('/tmp/upstream-proxy-ca.crt');
-    await tmpCert.writeAsString(certPem);
-
+    final certFiles = <File>[];
     try {
-      final script =
-          '/usr/bin/security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain /tmp/upstream-proxy-ca.crt && rm -f /tmp/upstream-proxy-ca.crt';
+      final commands = <String>[];
+      for (int i = 0; i < derCerts.length; i++) {
+        final cerFile = File('/tmp/lux-upstream-ca-$stamp-$i.cer');
+        await cerFile.writeAsBytes(derCerts[i], flush: true);
+        certFiles.add(cerFile);
+        commands.add(
+          '/usr/bin/security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "${cerFile.path}"',
+        );
+      }
+      final script = commands.join(' && ');
       final res = await Process.run('/usr/bin/osascript', [
         '-e',
-        'do shell script "$script" with administrator privileges',
+        'do shell script "${script.replaceAll('"', '\\"')}" with administrator privileges',
       ]);
 
       final err = (res.stderr as String? ?? '');
@@ -245,11 +311,11 @@ if (Test-Path \$tmpCert) {
         );
       }
     } finally {
-      try {
-        if (await tmpCert.exists()) {
-          await tmpCert.delete();
-        }
-      } catch (_) {}
+      for (final f in certFiles) {
+        try {
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
     }
   }
 }

@@ -185,8 +185,10 @@ String _osVersion = '';
 int _proxyPort = 1090;
 bool _initialised = false;
 bool _flushing = false;
+Future<TelemetryPostResult>? _activeFlushFuture;
 int _consecutiveFailures = 0;
 Timer? _flushTimer;
+Timer? _retryTimer;
 
 final _buffer = <Map<String, dynamic>>[];
 final _crashSeen = <String, DateTime>{};
@@ -279,6 +281,8 @@ Future<void> setTelemetryLevel(
     _connReportedAt.clear();
     _diagLogSeen.clear();
     _flushTimer?.cancel();
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _initialised = false;
     _publishBufferedCount();
     return;
@@ -680,15 +684,17 @@ Future<TelemetryPostResult> sendTestTelemetry() async {
     cat: 'TEST',
     msg: 'manual test from Settings (level=${telemetryLevelToString(_level)})',
   );
-  return _flush(forceReturnResult: true);
+  return _flush(forceReturnResult: true, waitIfBusy: true);
 }
 
 /// Flush pending events immediately (e.g. before app exit or update restart).
 Future<void> flushTelemetry({bool stopTimer = false}) async {
   if (stopTimer) {
     _flushTimer?.cancel();
+    _retryTimer?.cancel();
+    _retryTimer = null;
   }
-  await _flush();
+  await _flush(waitIfBusy: true);
 }
 
 void _drainConnAggsIntoBuffer() {
@@ -749,7 +755,28 @@ void _enqueue({
   }
 }
 
-Future<TelemetryPostResult> _flush({bool forceReturnResult = false}) async {
+void _scheduleFastRetry() {
+  if (_level == TelemetryLevel.off || !_initialised) return;
+  if (_retryTimer?.isActive ?? false) return;
+  // Back off 10s -> 20s -> 40s so telemetry recovers promptly after a transient
+  // core restart without waiting the full 60s periodic interval.
+  final delaySec = _consecutiveFailures <= 1
+      ? 10
+      : _consecutiveFailures == 2
+          ? 20
+          : 40;
+  _retryTimer = Timer(Duration(seconds: delaySec), () {
+    _retryTimer = null;
+    if (_buffer.isNotEmpty || _connAggs.isNotEmpty) {
+      unawaited(_flush());
+    }
+  });
+}
+
+Future<TelemetryPostResult> _flush({
+  bool forceReturnResult = false,
+  bool waitIfBusy = false,
+}) async {
   if (!telemetryConfigured) {
     return (
       ok: false,
@@ -759,12 +786,19 @@ Future<TelemetryPostResult> _flush({bool forceReturnResult = false}) async {
     );
   }
   if (_flushing) {
-    return (
-      ok: false,
-      statusCode: null,
-      route: 'busy',
-      error: 'Flush already in progress',
-    );
+    if (waitIfBusy && _activeFlushFuture != null) {
+      try {
+        await _activeFlushFuture!.timeout(const Duration(seconds: 22));
+      } catch (_) {}
+    }
+    if (_flushing) {
+      return (
+        ok: false,
+        statusCode: null,
+        route: 'busy',
+        error: 'Flush already in progress',
+      );
+    }
   }
 
   _drainConnAggsIntoBuffer();
@@ -778,142 +812,174 @@ Future<TelemetryPostResult> _flush({bool forceReturnResult = false}) async {
   _buffer.clear();
   _publishBufferedCount();
 
-  try {
-    await _ensureMetadata();
-    final payload = jsonEncode({
-      'uuid': _uuid,
-      'version': _version,
-      'os': _osVersion,
-      'macos': _osVersion,
-      'events': batch,
-    });
+  Future<TelemetryPostResult> runFlush() async {
+    try {
+      await _ensureMetadata();
+      final payload = jsonEncode({
+        'uuid': _uuid,
+        'version': _version,
+        'os': _osVersion,
+        'macos': _osVersion,
+        'events': batch,
+      });
 
-    final result = await (telemetryPostOverride != null
-        ? telemetryPostOverride!(payload)
-        : _deliverPayload(payload));
+      final result = await (telemetryPostOverride != null
+          ? telemetryPostOverride!(payload)
+          : _deliverPayload(payload));
 
-    final cur = telemetryStatsNotifier.value;
-    if (result.ok) {
-      _consecutiveFailures = 0;
+      final cur = telemetryStatsNotifier.value;
+      if (result.ok) {
+        _consecutiveFailures = 0;
+        _retryTimer?.cancel();
+        _retryTimer = null;
+        telemetryStatsNotifier.value = cur.copyWith(
+          sentCount: cur.sentCount + batch.length,
+          bufferedCount: _buffer.length + _connAggs.length,
+          lastFlushAt: DateTime.now(),
+          lastStatusCode: result.statusCode,
+          lastRoute: result.route,
+          clearLastError: true,
+        );
+        appLog(
+          'TELEM',
+          'flushed ${batch.length} event(s) via ${result.route} (status=${result.statusCode})',
+        );
+        return result;
+      }
+
+      _consecutiveFailures++;
+      // Always retain failed batches up to _hardCap (keeping newest events) so
+      // crashes/errors recorded while lux_core or the network is offline are
+      // delivered as soon as connectivity returns instead of being dropped.
+      if (_level != TelemetryLevel.off) {
+        _buffer.insertAll(0, batch);
+        if (_buffer.length > _hardCap) {
+          _buffer.removeRange(0, _buffer.length - _hardCap);
+        }
+        _scheduleFastRetry();
+      }
       telemetryStatsNotifier.value = cur.copyWith(
-        sentCount: cur.sentCount + batch.length,
+        failedCount: cur.failedCount + 1,
         bufferedCount: _buffer.length + _connAggs.length,
-        lastFlushAt: DateTime.now(),
         lastStatusCode: result.statusCode,
         lastRoute: result.route,
-        clearLastError: true,
+        lastError: result.error ?? 'HTTP ${result.statusCode}',
       );
       appLog(
         'TELEM',
-        'flushed ${batch.length} event(s) via ${result.route} (status=${result.statusCode})',
+        'flush failed (${batch.length} event(s), retry=$_consecutiveFailures): '
+            '${result.error ?? "HTTP ${result.statusCode}"}',
       );
       return result;
+    } finally {
+      _flushing = false;
+      _activeFlushFuture = null;
+      _publishBufferedCount();
     }
-
-    _consecutiveFailures++;
-    // Always retain failed batches up to _hardCap (keeping newest events) so
-    // crashes/errors recorded while lux_core or the network is offline are
-    // delivered as soon as connectivity returns instead of being dropped.
-    if (_level != TelemetryLevel.off) {
-      _buffer.insertAll(0, batch);
-      if (_buffer.length > _hardCap) {
-        _buffer.removeRange(0, _buffer.length - _hardCap);
-      }
-    }
-    telemetryStatsNotifier.value = cur.copyWith(
-      failedCount: cur.failedCount + 1,
-      bufferedCount: _buffer.length + _connAggs.length,
-      lastStatusCode: result.statusCode,
-      lastRoute: result.route,
-      lastError: result.error ?? 'HTTP ${result.statusCode}',
-    );
-    appLog(
-      'TELEM',
-      'flush failed (${batch.length} event(s), retry=$_consecutiveFailures): '
-          '${result.error ?? "HTTP ${result.statusCode}"}',
-    );
-    return result;
-  } finally {
-    _flushing = false;
-    _publishBufferedCount();
   }
+
+  final future = runFlush();
+  _activeFlushFuture = future;
+  return future;
+}
+
+/// Returns true if [envProxy] points to Lux's own local proxy (`127.0.0.1:$port`
+/// or `localhost:$port`) so we don't try the exact same broken proxy twice.
+bool _isSameLocalProxy(String envProxy, int port) {
+  final upper = envProxy.trim().toUpperCase();
+  return upper.contains('127.0.0.1:$port') || upper.contains('LOCALHOST:$port');
 }
 
 /// Delivers [payload] via Lux's local HTTP proxy first (so corporate networks
 /// where direct internet is blocked still deliver), then falls back to any
-/// OS/environment proxy, and finally `DIRECT`.
+/// distinct OS/environment proxy, and finally `DIRECT`.
 Future<TelemetryPostResult> _deliverPayload(String payload) async {
   final proxyAttempt = await _postOnce(
     payload,
     findProxy: (_) => 'PROXY 127.0.0.1:$_proxyPort; DIRECT',
     routeLabel: 'proxy',
-    timeout: const Duration(seconds: 12),
+    timeout: const Duration(seconds: 20),
   );
-  if (proxyAttempt.ok) return proxyAttempt;
+  if (proxyAttempt.ok) return proxyAttempt.result;
+  // If the POST body was already transmitted and timed out waiting for Apps
+  // Script's 302 response, Apps Script often still wrote the rows — do not
+  // immediately double-POST through a second route in the same flush.
+  if (proxyAttempt.timedOutAfterSend) {
+    return proxyAttempt.result;
+  }
 
   final uri = Uri.parse(_telemetryUrl);
   final envProxy = HttpClient.findProxyFromEnvironment(uri);
-  if (envProxy.trim().toUpperCase() != 'DIRECT') {
+  if (envProxy.trim().toUpperCase() != 'DIRECT' &&
+      !_isSameLocalProxy(envProxy, _proxyPort)) {
     final envAttempt = await _postOnce(
       payload,
       findProxy: (_) => envProxy,
       routeLabel: 'sysproxy',
-      timeout: const Duration(seconds: 10),
+      timeout: const Duration(seconds: 18),
     );
-    if (envAttempt.ok) return envAttempt;
+    if (envAttempt.ok) return envAttempt.result;
+    if (envAttempt.timedOutAfterSend) return envAttempt.result;
   }
 
   final directAttempt = await _postOnce(
     payload,
     findProxy: (_) => 'DIRECT',
     routeLabel: 'direct',
-    timeout: const Duration(seconds: 10),
+    timeout: const Duration(seconds: 15),
   );
-  if (directAttempt.ok) return directAttempt;
+  if (directAttempt.ok) return directAttempt.result;
 
   return (
     ok: false,
-    statusCode: directAttempt.statusCode ?? proxyAttempt.statusCode,
+    statusCode: directAttempt.result.statusCode ?? proxyAttempt.result.statusCode,
     route: 'proxy+direct',
-    error: directAttempt.error ?? proxyAttempt.error ?? 'delivery failed',
+    error: directAttempt.result.error ?? proxyAttempt.result.error ?? 'delivery failed',
   );
 }
 
-Future<TelemetryPostResult> _postOnce(
+Future<({TelemetryPostResult result, bool ok, bool timedOutAfterSend})> _postOnce(
   String payload, {
   required String Function(Uri) findProxy,
   required String routeLabel,
   required Duration timeout,
 }) async {
   HttpClient? client;
+  var bodySent = false;
   try {
     client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 8);
+    client.connectionTimeout = const Duration(seconds: 5);
     client.badCertificateCallback = (_, __, ___) => true;
     client.findProxy = findProxy;
 
-    final req = await client.postUrl(Uri.parse(_telemetryUrl)).timeout(timeout);
+    final req = await client
+        .postUrl(Uri.parse(_telemetryUrl))
+        .timeout(const Duration(seconds: 8));
     req.followRedirects = false; // Apps Script returns 302 on success
     req.headers.contentType = ContentType.json;
     req.write(payload);
+    bodySent = true;
     final resp = await req.close().timeout(timeout);
     await resp.drain<void>();
     final code = resp.statusCode;
     // 302 from Google Apps Script = doPost succeeded (redirects to echo URL).
     final ok = code == 200 || code == 302;
-    return (
+    final res = (
       ok: ok,
       statusCode: code,
       route: routeLabel,
       error: ok ? null : 'HTTP $code',
     );
+    return (result: res, ok: ok, timedOutAfterSend: false);
   } catch (e) {
-    return (
+    final timedOut = bodySent && e is TimeoutException;
+    final res = (
       ok: false,
       statusCode: null,
       route: routeLabel,
       error: e.toString(),
     );
+    return (result: res, ok: false, timedOutAfterSend: timedOut);
   } finally {
     client?.close(force: true);
   }
@@ -1103,6 +1169,8 @@ String _registeredDomain(List<String> labels) {
 void resetTelemetryForTest() {
   _flushTimer?.cancel();
   _flushTimer = null;
+  _retryTimer?.cancel();
+  _retryTimer = null;
   _level = TelemetryLevel.off;
   _uuid = '';
   _version = '';
@@ -1110,6 +1178,7 @@ void resetTelemetryForTest() {
   _proxyPort = 1090;
   _initialised = false;
   _flushing = false;
+  _activeFlushFuture = null;
   _consecutiveFailures = 0;
   _buffer.clear();
   _crashSeen.clear();

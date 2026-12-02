@@ -2489,7 +2489,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
             telem.TelemetryLevel.full => 'Full',
           },
           onChanged: (v) async {
-            final wasOff = _telemetryLevel == telem.TelemetryLevel.off;
+            final prev = _telemetryLevel;
             await writeTelemetryLevel(telem.telemetryLevelToString(v));
             final uuid = v == telem.TelemetryLevel.off
                 ? _telemetryUuid
@@ -2501,7 +2501,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                 _telemetryUuid = uuid;
               });
             }
-            if (v != telem.TelemetryLevel.off && wasOff) {
+            if (v != telem.TelemetryLevel.off && v != prev) {
               unawaited(_sendOptInDiagnostics());
             }
           },

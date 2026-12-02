@@ -124,8 +124,8 @@ class WatchdogController {
 
   Future<void> _tickInner(CoreManager coreManager, AppStateModel appState) async {
     if (!appState.userWantsRunning) return;
-    if (coreManager.isRestartingCore) {
-      appLog('WATCHDOG', 'core restart/elevation in progress — skipping tick');
+    if (coreManager.isRestartingCore || coreManager.isStartingCore) {
+      appLog('WATCHDOG', 'core start/restart in progress — skipping tick');
       return;
     }
     if (await _isCaptivePortalStillActive(coreManager, appState)) {
@@ -156,9 +156,20 @@ class WatchdogController {
     try {
       isStarted = await coreManager.getIsStarted();
     } catch (e) {
-      // Connection refused, timeout, or socket error indicates the daemon is down
+      // Confirm via lightweight /ping before declaring the daemon dead: a
+      // transient busy period must not cause the watchdog to kill a healthy core.
+      if (await coreManager.isAlive()) {
+        appLog(
+          'WATCHDOG',
+          'status probe failed (${CoreManager.formatCoreError(e)}) but /ping is alive — core is busy, skipping restart',
+        );
+        return;
+      }
       coreProcessAlive = false;
-      appLog('WATCHDOG', 'core unreachable ($e) — process appears down');
+      appLog(
+        'WATCHDOG',
+        'core unreachable (${CoreManager.formatCoreError(e)}) — process appears down',
+      );
     }
 
     if (coreProcessAlive && isStarted) {

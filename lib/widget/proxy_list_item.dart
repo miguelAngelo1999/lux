@@ -10,6 +10,7 @@ import '../const/const.dart';
 import '../core/core_config.dart';
 import '../core/core_manager.dart';
 import '../util/cert_trust.dart';
+import '../util/utils.dart';
 
 /// Result state of the per-proxy reachability test.
 enum TestState { untested, testing, reachable, unreachable, certError, authError, notApplicable }
@@ -508,8 +509,10 @@ class _ProxyListItemState extends State<ProxyListItem> {
       if (!mounted) return;
 
       if (cert.intercepted && cert.pem.isNotEmpty) {
-        final thumbprint = extractCertThumbprintSha1(cert.pem);
-        if (thumbprint != null && await isCertInSystemStore(thumbprint: thumbprint)) {
+        if (await isCertInSystemStore(pem: cert.pem)) {
+          try {
+            await widget.coreManager!.installCert(cert.pem);
+          } catch (_) {}
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: TText('Certificate is already trusted. Proxy is ready.')),
@@ -530,7 +533,7 @@ class _ProxyListItemState extends State<ProxyListItem> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
+          SnackBar(content: Text('Error: ${extractErrorMessage(e)}')),
         );
       }
     }
@@ -549,13 +552,12 @@ class _ProxyListItemState extends State<ProxyListItem> {
         }
       }
 
-      // Execute proven CLI installer script method
-      await trustProxyCertificate(proxyHost: server, pem: cert.pem);
-
-      // Notify lux_core in-memory extra roots
-      try {
-        await widget.coreManager!.installCert(cert.pem);
-      } catch (_) {}
+      // Installs via elevated lux_core first (zero UAC when LuxCoreService is active)
+      // and falls back to elevated OS prompt when non-elevated, then syncs core roots.
+      await widget.coreManager!.trustAndInstallProxyCert(
+        proxyHost: server,
+        pem: cert.pem,
+      );
 
       if (!mounted) return;
 
@@ -573,7 +575,7 @@ class _ProxyListItemState extends State<ProxyListItem> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Certificate installation failed: $e')),
+        SnackBar(content: Text('Certificate installation failed: ${extractErrorMessage(e)}')),
       );
     }
   }

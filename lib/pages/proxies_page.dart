@@ -265,7 +265,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
       Provider.of<AppStateModel>(context, listen: false)
           .updateSelectedProxyId(proxyListGroup.selectedId);
     } catch (e) {
-      appLog('UI', 'refreshProxyList failed: $e');
+      appLog('UI', 'refreshProxyList failed: ${CoreManager.formatCoreError(e)}');
     }
   }
 
@@ -276,7 +276,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
   }
 
   Future<void> handleSelectProxy(String? id) async {
-    if (id == null) return;
+    if (id == null || isLoadingProxyRadio) return;
     try {
       setState(() => isLoadingProxyRadio = true);
       await widget.coreManager.selectProxy(id);
@@ -301,10 +301,10 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
       try {
         await widget.coreManager.notifyManualSelect(id, name);
       } catch (e) {
-        appLog('AUTO-SWITCH', 'notifyManualSelect failed: $e');
+        appLog('AUTO-SWITCH', 'notifyManualSelect failed: ${CoreManager.formatCoreError(e)}');
       }
     } catch (e) {
-      appLog('CORE', 'handleSelectProxy($id) failed: $e');
+      appLog('CORE', 'handleSelectProxy($id) failed: ${CoreManager.formatCoreError(e)}');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(extractErrorMessage(e))),
@@ -1309,12 +1309,12 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
         return;
       }
 
-      // Pre-check: if already installed in system root store, do not show prompt / mark healthy
-      if (result.pem.isNotEmpty) {
-        final thumbprint = extractCertThumbprintSha1(result.pem);
-        if (thumbprint != null && await isCertInSystemStore(thumbprint: thumbprint)) {
-          return;
-        }
+      // Pre-check: if already installed in system root store, sync core roots and skip prompt
+      if (result.pem.isNotEmpty && await isCertInSystemStore(pem: result.pem)) {
+        try {
+          await widget.coreManager.installCert(result.pem);
+        } catch (_) {}
+        return;
       }
 
       if (!mounted) return;
@@ -1396,10 +1396,10 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
   Future<void> _installCert(CertCheckResult cert, {String? proxyHost}) async {
     try {
       final host = proxyHost ?? cert.subject;
-      await trustProxyCertificate(proxyHost: host, pem: cert.pem);
-      try {
-        await widget.coreManager.installCert(cert.pem);
-      } catch (_) {}
+      await widget.coreManager.trustAndInstallProxyCert(
+        proxyHost: host,
+        pem: cert.pem,
+      );
 
       if (!mounted) return;
 
@@ -1416,7 +1416,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Certificate install failed: $e')),
+        SnackBar(content: Text('Certificate install failed: ${extractErrorMessage(e)}')),
       );
     }
   }

@@ -463,4 +463,55 @@ void main() {
     expect(msg, isNot(contains('SocketException')));
     expect(msg, contains('reconnecting'));
   });
+
+  test('setTelemetryLevel records ops -> full transition and flushes cleanly', () async {
+    final payloads = <Map<String, dynamic>>[];
+    telemetryPostOverride = (raw) async {
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+
+    await initTelemetry(
+      uuid: 'u-level-flush',
+      level: TelemetryLevel.ops,
+      versionOverride: '1.50.155',
+      osVersionOverride: 'windows 10',
+    );
+    await setTelemetryLevel(TelemetryLevel.full, uuid: 'u-level-flush');
+    await flushTelemetry();
+
+    expect(payloads, hasLength(1));
+    final events = (payloads.single['events'] as List).cast<Map<String, dynamic>>();
+    expect(
+      events.any((e) => e['cat'] == 'telemetry-level' && e['msg'].toString().contains('ops -> full')),
+      isTrue,
+    );
+  });
+
+  test('sendTestTelemetry waits for in-flight flush instead of failing busy', () async {
+    var calls = 0;
+    telemetryPostOverride = (_) async {
+      calls++;
+      if (calls == 1) {
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      }
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+
+    await initTelemetry(
+      uuid: 'u-busy-wait',
+      level: TelemetryLevel.ops,
+      versionOverride: '1.50.155',
+      osVersionOverride: 'windows 10',
+    );
+    telemetryOp('app-start', 'started');
+    final firstFlush = flushTelemetry();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    final testResult = await sendTestTelemetry();
+    await firstFlush;
+
+    expect(testResult.ok, isTrue);
+    expect(testResult.route, isNot('busy'));
+    expect(calls, 2);
+  });
 }
