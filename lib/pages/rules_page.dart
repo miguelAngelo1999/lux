@@ -1047,7 +1047,12 @@ class _RulesPageState extends State<RulesPage> with WindowListener {
       key: key,
       height: 38,
       decoration: BoxDecoration(
-        color: inactive ? tokens.subtlePillBg.withValues(alpha: 0.45) : null,
+        // Scale subtlePillBg's existing low alpha (~0.05–0.07) rather than
+        // replacing it with a high opaque alpha, which previously washed out
+        // disabled/group-off rows into an unreadable grey veil.
+        color: inactive
+            ? tokens.subtlePillBg.withValues(alpha: tokens.subtlePillBg.a * 0.55)
+            : null,
         border: Border(
           bottom: BorderSide(color: tokens.hairline, width: 0.75),
         ),
@@ -1101,7 +1106,7 @@ class _RulesPageState extends State<RulesPage> with WindowListener {
                     : rule.payload,
                 style: luxMonoStyle(
                   fontSize: 11,
-                  color: inactive ? Colors.grey : tokens.textPrimary,
+                  color: inactive ? tokens.textSecondary : tokens.textPrimary,
                 ).copyWith(
                   decoration:
                       rule.disabled ? TextDecoration.lineThrough : null,
@@ -1151,8 +1156,7 @@ class _RulesPageState extends State<RulesPage> with WindowListener {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: (inactive ? tokens.textMuted : pColor)
-                      .withValues(alpha: 0.12),
+                  color: pColor.withValues(alpha: inactive ? 0.08 : 0.12),
                   borderRadius: BorderRadius.circular(5),
                 ),
                 child: Text(
@@ -1160,7 +1164,7 @@ class _RulesPageState extends State<RulesPage> with WindowListener {
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w500,
-                    color: inactive ? tokens.textMuted : pColor,
+                    color: inactive ? pColor.withValues(alpha: 0.65) : pColor,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),

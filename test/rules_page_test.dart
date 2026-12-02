@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lux/core/core_config.dart';
 import 'package:lux/core/core_manager.dart';
 import 'package:lux/pages/rules_page.dart';
+import 'package:lux/theme.dart';
 
 /// Records every mutation the page issues and serves a fixed rule set.
 class FakeCore extends CoreManager {
@@ -421,9 +422,17 @@ void main() {
 
       expect(find.text('group off'), findsOneWidget);
       final text = tester.widget<Text>(find.text('in-off-group.com'));
-      expect(text.style?.color, Colors.grey);
+      expect(text.style?.color, LuxTokens.light.textSecondary);
       // The rule itself is still enabled, so no strikethrough.
       expect(text.style?.decoration, isNot(TextDecoration.lineThrough));
+
+      // Row background tint must stay subtle (never overwrite subtlePillBg's
+      // low alpha with an opaque grey veil).
+      final rowContainer =
+          tester.widget<Container>(find.byKey(const ValueKey('r1')));
+      final deco = rowContainer.decoration as BoxDecoration;
+      expect(deco.color, isNotNull);
+      expect(deco.color!.a, lessThan(0.10));
     });
 
     testWidgets('drag handles are withheld while a search filter is active',
