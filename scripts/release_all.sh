@@ -57,17 +57,22 @@ fi
 export http_proxy="$PROXY" https_proxy="$PROXY" LUX_RELEASE_PROXY="$PROXY"
 export DART_IO_ALLOW_BAD_CERTIFICATES=true GIT_SSL_NO_VERIFY=1 PYTHONHTTPSVERIFY=0 REQUESTS_CA_BUNDLE=""
 
-# Windows builder backend: "github" (free GitHub Actions windows-latest, 0 GB local VM)
-# or "parallels" (local Windows 11 VM). Auto-defaults to "github" when gh is logged in.
+# Windows builder backend:
+#   "auto"      (default) — try local Parallels Windows VM first (fastest when warm),
+#                           automatically fall back to GitHub Actions if VM is unavailable/fails
+#   "parallels" — force local Windows 11 VM
+#   "github"    — force GitHub Actions windows-latest
 if [ -z "${LUX_WIN_BUILDER:-}" ]; then
-  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  if command -v prlctl >/dev/null 2>&1 && [ -n "$(prlctl list -a --no-header -o name 2>/dev/null | head -n1)" ]; then
+    LUX_WIN_BUILDER="auto"
+  elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     LUX_WIN_BUILDER="github"
   else
     LUX_WIN_BUILDER="parallels"
   fi
 fi
-if [[ "$LUX_WIN_BUILDER" != "github" && "$LUX_WIN_BUILDER" != "parallels" ]]; then
-  echo "FATAL: LUX_WIN_BUILDER must be 'github' or 'parallels', got '$LUX_WIN_BUILDER'"
+if [[ "$LUX_WIN_BUILDER" != "auto" && "$LUX_WIN_BUILDER" != "github" && "$LUX_WIN_BUILDER" != "parallels" ]]; then
+  echo "FATAL: LUX_WIN_BUILDER must be 'auto', 'parallels', or 'github', got '$LUX_WIN_BUILDER'"
   exit 1
 fi
 
@@ -454,9 +459,27 @@ EOF
     return 1
   fi
 
-  # 5. Download built installer artifact into dist/
+  # 5. Download built installer artifact into dist/ via curl (avoids gh HTTP/2 proxy stalls)
   rm -f "$WIN_INSTALLER"
-  gh run download "$run_id" --repo miguelAngelo1999/lux -n lux-windows-installer -D "$TMP_DIR/dl"
+  mkdir -p "$TMP_DIR/dl"
+  local gh_tok art_id
+  gh_tok=$(gh auth token 2>/dev/null || true)
+  art_id=""
+  if [ -n "$gh_tok" ]; then
+    art_id=$(curl -sS --max-time 20 --proxy "$PROXY" \
+      -H "Authorization: Bearer $gh_tok" \
+      "https://api.github.com/repos/miguelAngelo1999/lux/actions/runs/${run_id}/artifacts" \
+      | python3 -c "import sys,json; arts=json.load(sys.stdin).get('artifacts',[]); m=[a['id'] for a in arts if a.get('name')=='lux-windows-installer']; print(m[0] if m else '')" 2>/dev/null || true)
+  fi
+  if [ -n "$art_id" ]; then
+    curl -sS -L --max-time 120 --proxy "$PROXY" \
+      -H "Authorization: Bearer $gh_tok" \
+      -o "$TMP_DIR/artifact.zip" \
+      "https://api.github.com/repos/miguelAngelo1999/lux/actions/artifacts/${art_id}/zip"
+    unzip -oq "$TMP_DIR/artifact.zip" -d "$TMP_DIR/dl"
+  else
+    gh run download "$run_id" --repo miguelAngelo1999/lux -n lux-windows-installer -D "$TMP_DIR/dl"
+  fi
   local dl_exe="$TMP_DIR/dl/Lux-${VERSION}-Windows-x64-Setup.exe"
   if [ ! -f "$dl_exe" ]; then
     dl_exe=$(find "$TMP_DIR/dl" -name "*.exe" -type f | head -n 1 || true)
@@ -942,8 +965,19 @@ PSEOF
 build_windows() {
   if [ "$LUX_WIN_BUILDER" = "github" ]; then
     build_windows_github
-  else
+  elif [ "$LUX_WIN_BUILDER" = "parallels" ]; then
     build_windows_parallels
+  else
+    # "auto": always try local Parallels VM first, fall back to GitHub Actions if VM fails.
+    if build_windows_parallels; then
+      return 0
+    fi
+    if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+      echo "==> [Windows] Parallels VM build failed — falling back to GitHub Actions..." >&2
+      build_windows_github
+      return $?
+    fi
+    return 1
   fi
 }
 

@@ -1,17 +1,17 @@
 {
-  "version": "1.50.153",
+  "version": "1.50.154",
   "channel": "beta",
-  "notes": "Enable Basic (ops) anonymous telemetry by default",
+  "notes": "fix(ui,macos): scope update snackbars to content pane and add macOS notification prompt + sidebar button",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "b16a12e00e25cea95295b7fa73ff522a1acf17db11afb8958b089b3afe2ebf6c",
-    "size": 46430147,
-    "version": "1.50.153"
+    "sha256": "8cb28e782d80778ed1d56dfe90bf72d17aa239f8a113d5af8d15fb3bec6f6451",
+    "size": 46462971,
+    "version": "1.50.154"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "bb103268b851124ad667f2b64c286330cdec4c5860069668ac572e021ef95573",
-    "size": 26246194,
-    "version": "1.50.153"
+    "sha256": "9bd323360ba9dcb4d19bcb0b3c8bd766c7d0792aad689969ef580da2dbaae1f6",
+    "size": 26257358,
+    "version": "1.50.154"
   }
 }
