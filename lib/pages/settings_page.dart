@@ -69,7 +69,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   String _query = '';
   final _searchCtrl = TextEditingController();
 
-  telem.TelemetryLevel _telemetryLevel = telem.TelemetryLevel.off;
+  telem.TelemetryLevel _telemetryLevel = telem.TelemetryLevel.ops;
   String _telemetryUuid = '';
   bool _sendingTelemetryTest = false;
   bool _uuidCopied = false;

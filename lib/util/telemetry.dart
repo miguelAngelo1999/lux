@@ -1,4 +1,4 @@
-/// Anonymous usage reporting, off unless the user opts in.
+/// Anonymous usage reporting, Basic ("ops") by default unless the user opts out.
 ///
 /// Three levels, stored in lux_prefs.json:
 ///
@@ -57,13 +57,15 @@ enum TelemetryLevel { off, ops, full }
 
 TelemetryLevel telemetryLevelFromString(String? s) {
   switch (s) {
-    case 'ops':
-      return TelemetryLevel.ops;
+    case 'off':
+      return TelemetryLevel.off;
     case 'full':
       return TelemetryLevel.full;
+    case 'ops':
     default:
-      // Default off. Reporting is opt-in.
-      return TelemetryLevel.off;
+      // Default to Basic (ops & errors — never websites or domains).
+      // Users who explicitly choose "off" are always respected.
+      return TelemetryLevel.ops;
   }
 }
 

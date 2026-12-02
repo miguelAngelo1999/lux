@@ -294,12 +294,13 @@ Future<void> writeLastNotifiedUpdateVersion(String? version) async {
   await _writePrefs(prefs);
 }
 
-/// Usage-reporting level: "off", "ops" or "full". Absent means off, so a build
-/// that has never been configured reports nothing.
+/// Usage-reporting level: "off", "ops" (Basic) or "full". Absent defaults to
+/// "ops" (app health, crashes, version, and core incidents — never domains);
+/// users can switch to "off" at any time in Settings → Privacy.
 Future<String> readTelemetryLevel() async {
   final prefs = await _readPrefs();
   final v = prefs['telemetryLevel'];
-  return v is String && v.isNotEmpty ? v : 'off';
+  return v is String && v.isNotEmpty ? v : 'ops';
 }
 
 Future<void> writeTelemetryLevel(String level) async {

@@ -445,6 +445,14 @@ void main() {
     expect(second, 0);
   });
 
+  test('telemetryLevelFromString defaults to Basic (ops) and respects explicit off', () {
+    expect(telemetryLevelFromString(null), TelemetryLevel.ops);
+    expect(telemetryLevelFromString(''), TelemetryLevel.ops);
+    expect(telemetryLevelFromString('ops'), TelemetryLevel.ops);
+    expect(telemetryLevelFromString('full'), TelemetryLevel.full);
+    expect(telemetryLevelFromString('off'), TelemetryLevel.off);
+  });
+
   test('extractErrorMessage formats localhost DioException connectionError cleanly', () {
     final err = DioException.connectionError(
       requestOptions: RequestOptions(path: 'http://127.0.0.1:8001/proxies/cur-proxy'),

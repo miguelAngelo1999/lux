@@ -593,8 +593,9 @@ class _HomeState extends State<Home>
     // load is a single bundled asset read.
     await TranslationCache.load();
 
-    // Usage reporting is opt-in; when level is off, do not generate a device id
-    // or send anything.
+    // Basic usage reporting ("ops") is on by default (never websites or
+    // domains); when a user explicitly chooses "off", do not generate a device
+    // id or send anything.
     final telemetryLevelStr = await readTelemetryLevel();
     final telemetryLevel = telem.telemetryLevelFromString(telemetryLevelStr);
     final telemetryUuid = telemetryLevel == telem.TelemetryLevel.off
