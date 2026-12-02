@@ -1474,7 +1474,11 @@ class CoreManager {
   }
 
   void clearRuntimeStatusChannel() {
+    final old = _runtimeStatusChannel;
     _runtimeStatusChannel = null;
+    if (old != null) {
+      unawaited(old.sink.close());
+    }
   }
 
   Future<WebSocketChannel?> getEventChannel() async {

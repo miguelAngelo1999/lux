@@ -132,9 +132,11 @@ Future<UpdateInfo?> _fetchSingleAppcast(
   String current, {
   int proxyPort = 1090,
 }) async {
+  HttpClient? client;
+  HttpClient? client2;
   try {
     // Use Dart's HttpClient directly with proxy + SSL bypass
-    final client = HttpClient();
+    client = HttpClient();
     client.badCertificateCallback = (_, __, ___) => true;
     client.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
 
@@ -160,14 +162,12 @@ Future<UpdateInfo?> _fetchSingleAppcast(
       req2.followRedirects = true;
       final resp2 = await req2.close().timeout(const Duration(seconds: 10));
       if (resp2.statusCode != 200) {
-        client.close();
+        await resp2.drain<void>();
         return null;
       }
       final body2 = await resp2.transform(const SystemEncoding().decoder).join();
-      client.close();
       return _parseAppcast(body2, current);
     }
-    client.close();
     appLog('UPDATE', 'appcast fetched status=${response.statusCode} body=${body.substring(0, body.length.clamp(0, 200))}');
     final result = _parseAppcast(body, current);
 
@@ -180,7 +180,7 @@ Future<UpdateInfo?> _fetchSingleAppcast(
       appLog('UPDATE', 'appcast returned same version as current — possible CDN cache hit, retrying in 3s');
       await Future.delayed(const Duration(seconds: 3));
       final retryUrl = Uri.parse('$baseUrl$cacheBust${DateTime.now().millisecondsSinceEpoch}');
-      final client2 = HttpClient();
+      client2 = HttpClient();
       client2.badCertificateCallback = (_, __, ___) => true;
       client2.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
       final req2 = await client2.getUrl(retryUrl);
@@ -189,7 +189,6 @@ Future<UpdateInfo?> _fetchSingleAppcast(
       req2.headers.set('Pragma', 'no-cache');
       final resp2 = await req2.close().timeout(const Duration(seconds: 15));
       final body2 = await resp2.transform(const SystemEncoding().decoder).join();
-      client2.close();
       appLog('UPDATE', 'retry appcast fetched status=${resp2.statusCode} body=${body2.substring(0, body2.length.clamp(0, 200))}');
       return _parseAppcast(body2, current) ?? result;
     }
@@ -198,6 +197,9 @@ Future<UpdateInfo?> _fetchSingleAppcast(
   } catch (e) {
     debugPrint('[Updater] fetch $baseUrl failed: $e');
     return null;
+  } finally {
+    client?.close(force: true);
+    client2?.close(force: true);
   }
 }
 
@@ -935,107 +937,111 @@ Future<void> downloadAndInstall(
     // on some machines they contain placeholder values (e.g. "seu_ip:porta")
     // that cause "Invalid proxy configuration" errors.
     final client = HttpClient();
-    client.badCertificateCallback = (_, __, ___) => true;
-    // Try lux proxy first (127.0.0.1:1090), fall back to DIRECT
-    client.findProxy = (_) => 'PROXY 127.0.0.1:1090; DIRECT';
-
-    final request = await client.getUrl(Uri.parse(fetchUrl));
-    request.followRedirects = true;
-    request.headers.set('Cache-Control', 'no-cache, no-store');
-    request.headers.set('Pragma', 'no-cache');
-    final response = await request.close().timeout(const Duration(minutes: 5));
-
-    appLog('UPDATE', 'download response status=${response.statusCode} '
-        'contentType=${response.headers.contentType} '
-        'contentLength=${response.contentLength}');
-
-    if (response.statusCode != 200) {
-      appLog('UPDATE', 'download failed — HTTP ${response.statusCode}');
-      telem.telemetryError(
-        'update-failed',
-        'download HTTP ${response.statusCode} (${info.currentVersion} -> ${info.latestVersion})',
-      );
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Download failed — server returned ${response.statusCode}'),
-            action: SnackBarAction(
-              label: 'Open in browser',
-              onPressed: () => launchUrl(Uri.parse(releasesPageUrl)),
-            ),
-          ),
-        );
-      }
-      return;
-    }
-
-    // Ensure the temp directory exists before opening the file for writing.
-    // getTemporaryDirectory() returns a path that may not exist yet on macOS.
-    if (!await file.parent.exists()) {
-      await file.parent.create(recursive: true);
-    }
-
-    final total = response.contentLength;
-    int received = 0;
-    int lastLoggedPct = -1;
-    final sink = file.openWrite();
-
-    // Use a Completer so we can detect hangs — if no bytes arrive for 60s, abort.
-    final completer = Completer<void>();
-    Timer? stallTimer;
-
-    void resetStallTimer() {
-      stallTimer?.cancel();
-      stallTimer = Timer(const Duration(seconds: 60), () {
-        if (!completer.isCompleted) {
-          appLog('UPDATE', 'download stalled — no data for 60s, aborting');
-          completer.completeError('Download stalled');
-        }
-      });
-    }
-
-    resetStallTimer(); // start the stall watchdog
-
-    final sub = response.listen(
-      (chunk) {
-        sink.add(chunk);
-        received += chunk.length;
-        resetStallTimer(); // got data — reset the watchdog
-        if (total > 0 && onProgress != null) {
-          onProgress(received / total);
-        }
-        // Log every 10% to help diagnose future hangs
-        if (total > 0) {
-          final pct = (received * 100 ~/ total);
-          if (pct >= lastLoggedPct + 10) {
-            lastLoggedPct = pct;
-            appLog('UPDATE', 'download progress $pct% ($received/${total}B)');
-          }
-        }
-      },
-      onDone: () {
-        stallTimer?.cancel();
-        if (!completer.isCompleted) completer.complete();
-      },
-      onError: (e) {
-        stallTimer?.cancel();
-        if (!completer.isCompleted) completer.completeError(e);
-      },
-      cancelOnError: true,
-    );
-
     try {
-      await completer.future;
-    } catch (e) {
-      await sub.cancel();
-      await sink.close();
-      appLog('UPDATE', 'download stream error: $e');
-      rethrow;
-    }
+      client.badCertificateCallback = (_, __, ___) => true;
+      // Try lux proxy first (127.0.0.1:1090), fall back to DIRECT
+      client.findProxy = (_) => 'PROXY 127.0.0.1:1090; DIRECT';
 
-    await sink.flush();
-    await sink.close();
-    client.close();
+      final request = await client.getUrl(Uri.parse(fetchUrl));
+      request.followRedirects = true;
+      request.headers.set('Cache-Control', 'no-cache, no-store');
+      request.headers.set('Pragma', 'no-cache');
+      final response = await request.close().timeout(const Duration(minutes: 5));
+
+      appLog('UPDATE', 'download response status=${response.statusCode} '
+          'contentType=${response.headers.contentType} '
+          'contentLength=${response.contentLength}');
+
+      if (response.statusCode != 200) {
+        await response.drain<void>();
+        appLog('UPDATE', 'download failed — HTTP ${response.statusCode}');
+        telem.telemetryError(
+          'update-failed',
+          'download HTTP ${response.statusCode} (${info.currentVersion} -> ${info.latestVersion})',
+        );
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Download failed — server returned ${response.statusCode}'),
+              action: SnackBarAction(
+                label: 'Open in browser',
+                onPressed: () => launchUrl(Uri.parse(releasesPageUrl)),
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Ensure the temp directory exists before opening the file for writing.
+      // getTemporaryDirectory() returns a path that may not exist yet on macOS.
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
+
+      final total = response.contentLength;
+      int received = 0;
+      int lastLoggedPct = -1;
+      final sink = file.openWrite();
+
+      // Use a Completer so we can detect hangs — if no bytes arrive for 60s, abort.
+      final completer = Completer<void>();
+      Timer? stallTimer;
+
+      void resetStallTimer() {
+        stallTimer?.cancel();
+        stallTimer = Timer(const Duration(seconds: 60), () {
+          if (!completer.isCompleted) {
+            appLog('UPDATE', 'download stalled — no data for 60s, aborting');
+            completer.completeError('Download stalled');
+          }
+        });
+      }
+
+      resetStallTimer(); // start the stall watchdog
+
+      final sub = response.listen(
+        (chunk) {
+          sink.add(chunk);
+          received += chunk.length;
+          resetStallTimer(); // got data — reset the watchdog
+          if (total > 0 && onProgress != null) {
+            onProgress(received / total);
+          }
+          // Log every 10% to help diagnose future hangs
+          if (total > 0) {
+            final pct = (received * 100 ~/ total);
+            if (pct >= lastLoggedPct + 10) {
+              lastLoggedPct = pct;
+              appLog('UPDATE', 'download progress $pct% ($received/${total}B)');
+            }
+          }
+        },
+        onDone: () {
+          stallTimer?.cancel();
+          if (!completer.isCompleted) completer.complete();
+        },
+        onError: (e) {
+          stallTimer?.cancel();
+          if (!completer.isCompleted) completer.completeError(e);
+        },
+        cancelOnError: true,
+      );
+
+      try {
+        await completer.future;
+        await sink.flush();
+      } catch (e) {
+        await sub.cancel();
+        appLog('UPDATE', 'download stream error: $e');
+        rethrow;
+      } finally {
+        stallTimer?.cancel();
+        await sink.close();
+      }
+    } finally {
+      client.close(force: true);
+    }
 
     var fileSize = await file.length();
     appLog('UPDATE', 'download complete size=${fileSize}B file=${file.path}');
@@ -1093,15 +1099,22 @@ Future<void> downloadAndInstall(
 
           onStatusChange?.call('Re-downloading…');
           final retryClient = HttpClient();
-          retryClient.badCertificateCallback = (_, __, ___) => true;
-          retryClient.findProxy = (_) => 'PROXY 127.0.0.1:1090; DIRECT';
-          final retryRequest = await retryClient.getUrl(Uri.parse(retryUrl));
-          retryRequest.followRedirects = true;
-          retryRequest.headers.set('Cache-Control', 'no-cache, no-store');
-          final retryResponse = await retryRequest.close().timeout(const Duration(minutes: 10));
-          final retrySink = retryFile.openWrite();
-          await retryResponse.pipe(retrySink);
-          retryClient.close();
+          try {
+            retryClient.badCertificateCallback = (_, __, ___) => true;
+            retryClient.findProxy = (_) => 'PROXY 127.0.0.1:1090; DIRECT';
+            final retryRequest = await retryClient.getUrl(Uri.parse(retryUrl));
+            retryRequest.followRedirects = true;
+            retryRequest.headers.set('Cache-Control', 'no-cache, no-store');
+            final retryResponse = await retryRequest.close().timeout(const Duration(minutes: 10));
+            final retrySink = retryFile.openWrite();
+            try {
+              await retryResponse.pipe(retrySink);
+            } finally {
+              await retrySink.close();
+            }
+          } finally {
+            retryClient.close(force: true);
+          }
           final retrySize = await retryFile.length();
 
           if (retrySize < info.size - tolerance) {
@@ -1149,9 +1162,14 @@ Future<void> downloadAndInstall(
 
     if (Platform.isMacOS) {
       onStatusChange?.call('Mounting DMG…');
-      // Remove quarantine attribute added by macOS to internet-downloaded files.
-      await Process.run('xattr', ['-d', 'com.apple.quarantine', file.path]);
-      appLog('UPDATE', 'quarantine removed, mounting DMG');
+      // Best-effort quarantine strip: files fetched via Dart HttpClient normally
+      // carry no com.apple.quarantine xattr, so never abort an update if xattr fails.
+      try {
+        await Process.run('xattr', ['-d', 'com.apple.quarantine', file.path]);
+      } catch (e) {
+        appLog('UPDATE', 'xattr quarantine strip skipped (non-fatal): $e');
+      }
+      appLog('UPDATE', 'mounting DMG');
 
       // Mount the DMG onto a private temp mountpoint instead of /Volumes.
       // Never list or `find /Volumes` — traversing /Volumes opens mounted USB
