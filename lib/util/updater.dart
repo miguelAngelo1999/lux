@@ -658,16 +658,27 @@ Future<void> startUpdate(
     unawaited(showUpdateProgressDialog(context, info));
   }
 
+  double lastEmittedProgress = -1;
+  DateTime lastEmittedAt = DateTime.fromMillisecondsSinceEpoch(0);
   try {
     await downloadAndInstall(
       context,
       info,
       onProgress: (p) {
+        final now = DateTime.now();
+        final clamped = p.clamp(0.0, 1.0);
+        if (clamped < 1.0 &&
+            (clamped - lastEmittedProgress) < 0.01 &&
+            now.difference(lastEmittedAt) < const Duration(milliseconds: 100)) {
+          return;
+        }
+        lastEmittedProgress = clamped;
+        lastEmittedAt = now;
         final downloadingLabel =
             _t(lang, 'Downloading update...', 'Downloading update...');
         updateStateNotifier.value = UpdateState(
           stage: UpdateStage.downloading,
-          progress: p,
+          progress: clamped,
           status: downloadingLabel,
           updateInfo: info,
         );

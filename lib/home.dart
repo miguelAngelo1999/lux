@@ -438,8 +438,19 @@ class _HomeState extends State<Home>
     }
   }
 
+  String? _lastTrayPendingUpdateVersion;
+  bool _trayRefreshInFlight = false;
+  bool _trayRefreshQueued = false;
+
   void _onUpdateStateChanged() {
     if (!mounted) return;
+    final updateInfo = updateStateNotifier.value.updateInfo;
+    final nextPending =
+        (updateInfo != null && updateInfo.hasUpdate) ? updateInfo.latestVersion : null;
+    // Ignore download progress ticks (thousands of chunks per DMG download) —
+    // only rebuild the tray when the available update version actually changes.
+    if (nextPending == _lastTrayPendingUpdateVersion) return;
+    _lastTrayPendingUpdateVersion = nextPending;
     _refreshTray();
   }
 
@@ -463,27 +474,41 @@ class _HomeState extends State<Home>
     }
   }
 
-  // Reload proxy list and connection state into tray menu
+  // Reload proxy list and connection state into tray menu (coalesced so
+  // rapid state transitions never stack concurrent HTTP requests/FDs).
   Future<void> _refreshTray() async {
-    final updateInfo = updateStateNotifier.value.updateInfo;
-    final pendingVersion = (updateInfo != null && updateInfo.hasUpdate)
-        ? updateInfo.latestVersion
-        : await readPendingUpdateVersion();
-    if (coreManager == null) {
-      initSystemTray(pendingUpdateVersion: pendingVersion);
+    if (_trayRefreshInFlight) {
+      _trayRefreshQueued = true;
       return;
     }
+    _trayRefreshInFlight = true;
     try {
-      final isStarted = await coreManager!.getIsStarted();
-      final proxyList = await coreManager!.getProxyList();
-      initSystemTray(
-        isConnected: isStarted,
-        proxies: proxyList.proxies,
-        selectedProxyId: proxyList.id,
-        pendingUpdateVersion: pendingVersion,
-      );
-    } catch (_) {
-      initSystemTray(pendingUpdateVersion: pendingVersion);
+      do {
+        _trayRefreshQueued = false;
+        final updateInfo = updateStateNotifier.value.updateInfo;
+        final pendingVersion = (updateInfo != null && updateInfo.hasUpdate)
+            ? updateInfo.latestVersion
+            : await readPendingUpdateVersion();
+        _lastTrayPendingUpdateVersion = pendingVersion;
+        if (coreManager == null) {
+          initSystemTray(pendingUpdateVersion: pendingVersion);
+          continue;
+        }
+        try {
+          final isStarted = await coreManager!.getIsStarted();
+          final proxyList = await coreManager!.getProxyList();
+          initSystemTray(
+            isConnected: isStarted,
+            proxies: proxyList.proxies,
+            selectedProxyId: proxyList.id,
+            pendingUpdateVersion: pendingVersion,
+          );
+        } catch (_) {
+          initSystemTray(pendingUpdateVersion: pendingVersion);
+        }
+      } while (_trayRefreshQueued && mounted);
+    } finally {
+      _trayRefreshInFlight = false;
     }
   }
 
