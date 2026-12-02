@@ -1,17 +1,17 @@
 {
-  "version": "1.50.154",
+  "version": "1.50.155",
   "channel": "beta",
-  "notes": "fix(ui,macos): scope update snackbars to content pane and add macOS notification prompt + sidebar button",
+  "notes": "fix(rules): preserve subtle low-alpha tint and readable contrast on disabled/group-off rows",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "8cb28e782d80778ed1d56dfe90bf72d17aa239f8a113d5af8d15fb3bec6f6451",
-    "size": 46462971,
-    "version": "1.50.154"
+    "sha256": "ca040a4347e80f986b823e68b4c879fc2dac17f0d760cfcab9d43c4f55663260",
+    "size": 46492610,
+    "version": "1.50.155"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "9bd323360ba9dcb4d19bcb0b3c8bd766c7d0792aad689969ef580da2dbaae1f6",
-    "size": 26257358,
-    "version": "1.50.154"
+    "sha256": "9bd81968f67b62d545246e986ce4debcf0c58948519ae214312ca40a33bceb85",
+    "size": 26223775,
+    "version": "1.50.155"
   }
 }
