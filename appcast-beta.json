@@ -1,17 +1,17 @@
 {
-  "version": "1.50.152",
+  "version": "1.50.153",
   "channel": "beta",
-  "notes": "fix(updater,tray): stop download progress ticks from triggering thousands of concurrent _refreshTray HTTP requests (EMFILE)",
+  "notes": "Enable Basic (ops) anonymous telemetry by default",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "56f142eba69da3a066c8b7f55925d1b9346ab5b1a30868564b3a7967a2581eab",
-    "size": 46430943,
-    "version": "1.50.152"
+    "sha256": "b16a12e00e25cea95295b7fa73ff522a1acf17db11afb8958b089b3afe2ebf6c",
+    "size": 46430147,
+    "version": "1.50.153"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "62b614a8027050c0bb7455e2fad2e980024e4ebe6dba2fcb6317a71645bba755",
-    "size": 26246247,
-    "version": "1.50.152"
+    "sha256": "bb103268b851124ad667f2b64c286330cdec4c5860069668ac572e021ef95573",
+    "size": 26246194,
+    "version": "1.50.153"
   }
 }
