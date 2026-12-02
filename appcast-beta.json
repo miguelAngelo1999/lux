@@ -1,17 +1,17 @@
 {
-  "version": "1.50.151",
+  "version": "1.50.152",
   "channel": "beta",
-  "notes": "fix(rules,telemetry): drop bypass_cn/proxy_gfw UI, add custom_rules mode, quiet RULE_REJECT/offline telemetry",
+  "notes": "fix(updater,tray): stop download progress ticks from triggering thousands of concurrent _refreshTray HTTP requests (EMFILE)",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "96b748ff3c2e440bb1c82a6c770f65449efa6e8d2eb29239aa57ea56ca5b1706",
-    "size": 46268063,
-    "version": "1.50.151"
+    "sha256": "56f142eba69da3a066c8b7f55925d1b9346ab5b1a30868564b3a7967a2581eab",
+    "size": 46430943,
+    "version": "1.50.152"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "c11efe873800921ed204941961df9ad1c81e9f621918dc8b453fd27ee3d278e0",
-    "size": 26230852,
-    "version": "1.50.151"
+    "sha256": "62b614a8027050c0bb7455e2fad2e980024e4ebe6dba2fcb6317a71645bba755",
+    "size": 26246247,
+    "version": "1.50.152"
   }
 }
