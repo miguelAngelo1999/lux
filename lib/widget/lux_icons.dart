@@ -50,6 +50,8 @@ enum LuxGlyph {
   upload,
   chevronRight,
   xCircle,
+  bell,
+  bellOff,
 }
 
 class LuxIcon extends StatelessWidget {
@@ -661,6 +663,39 @@ class _LuxGlyphPainter extends CustomPainter {
         canvas.drawCircle(pt(12, 12), 8.6 * s, p);
         canvas.drawLine(pt(9, 9), pt(15, 15), p);
         canvas.drawLine(pt(15, 9), pt(9, 15), p);
+
+      case LuxGlyph.bell:
+        final bellPath = Path()
+          ..moveTo(6 * s, 15.5 * s)
+          ..lineTo(6 * s, 10 * s)
+          ..cubicTo(6 * s, 6.4 * s, 8.6 * s, 4.2 * s, 12 * s, 4.2 * s)
+          ..cubicTo(15.4 * s, 4.2 * s, 18 * s, 6.4 * s, 18 * s, 10 * s)
+          ..lineTo(18 * s, 15.5 * s)
+          ..lineTo(19.6 * s, 17.4 * s)
+          ..lineTo(4.4 * s, 17.4 * s)
+          ..close();
+        canvas.drawPath(bellPath, p);
+        final clapper = Path()
+          ..moveTo(10.2 * s, 19.6 * s)
+          ..quadraticBezierTo(12 * s, 21.1 * s, 13.8 * s, 19.6 * s);
+        canvas.drawPath(clapper, p);
+
+      case LuxGlyph.bellOff:
+        final bellPath = Path()
+          ..moveTo(6 * s, 15.5 * s)
+          ..lineTo(6 * s, 10 * s)
+          ..cubicTo(6 * s, 6.4 * s, 8.6 * s, 4.2 * s, 12 * s, 4.2 * s)
+          ..cubicTo(15.4 * s, 4.2 * s, 18 * s, 6.4 * s, 18 * s, 10 * s)
+          ..lineTo(18 * s, 15.5 * s)
+          ..lineTo(19.6 * s, 17.4 * s)
+          ..lineTo(4.4 * s, 17.4 * s)
+          ..close();
+        canvas.drawPath(bellPath, p);
+        final clapper = Path()
+          ..moveTo(10.2 * s, 19.6 * s)
+          ..quadraticBezierTo(12 * s, 21.1 * s, 13.8 * s, 19.6 * s);
+        canvas.drawPath(clapper, p);
+        canvas.drawLine(pt(4.5, 4.5), pt(19.5, 19.5), p);
     }
   }
 

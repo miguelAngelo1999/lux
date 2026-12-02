@@ -81,10 +81,32 @@ class _DigestSink implements Sink<Digest> {
   void close() {}
 }
 
+/// Optional [ScaffoldMessenger] key scoped to the main content pane (excluding
+/// the sidebar). Registered by [Dashboard] so update notifications and errors
+/// never paint across the sidebar, even when triggered from Dashboard, Home,
+/// AppSidebar, or root dialogs.
+GlobalKey<ScaffoldMessengerState>? _updaterMessengerKey;
+
+void setUpdaterMessengerKey(GlobalKey<ScaffoldMessengerState>? key) {
+  _updaterMessengerKey = key;
+}
+
+void clearUpdaterMessengerKey(GlobalKey<ScaffoldMessengerState> key) {
+  if (_updaterMessengerKey == key) {
+    _updaterMessengerKey = null;
+  }
+}
+
+ScaffoldMessengerState? _resolveUpdaterMessenger(BuildContext context) {
+  final keyed = _updaterMessengerKey?.currentState;
+  if (keyed != null && keyed.mounted) return keyed;
+  return ScaffoldMessenger.maybeOf(context);
+}
+
 /// Surfaces a rejected download and offers the manual route.
 void _reportBadDownload(BuildContext context, String message) {
   if (!context.mounted) return;
-  ScaffoldMessenger.of(context).showSnackBar(
+  _resolveUpdaterMessenger(context)?.showSnackBar(
     SnackBar(
       content: Text(message),
       backgroundColor: Colors.red,
@@ -340,7 +362,8 @@ Future<bool> showUpdateDialog(BuildContext context, UpdateInfo info) async {
   final updateLabel    = _t(lang, 'Update',             'Update');
   final availableLabel = _t(lang, 'available',          'available');
 
-  final messenger = ScaffoldMessenger.of(context);
+  final messenger = _resolveUpdaterMessenger(context);
+  if (messenger == null) return false;
   // Clear any stale snackbars (failed download, previous "available" notice)
   // before showing the new one so they don't stack.
   messenger.clearSnackBars();
@@ -622,7 +645,7 @@ Future<void> retryUpdate(
       stage: UpdateStage.idle,
       updateInfo: fresh,
     );
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    _resolveUpdaterMessenger(context)?.hideCurrentSnackBar();
     return;
   }
 
@@ -712,8 +735,8 @@ Future<void> startUpdate(
         updateInfo: info,
       );
       if (!updateProgressDialogOpenNotifier.value && context.mounted) {
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
+        _resolveUpdaterMessenger(context)
+          ?..clearSnackBars()
           ..showSnackBar(SnackBar(
             content: Text('Lux ${info.latestVersion}: $failLabel'),
             action: SnackBarAction(
@@ -732,8 +755,8 @@ Future<void> startUpdate(
       updateInfo: info,
     );
     if (!updateProgressDialogOpenNotifier.value && context.mounted) {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
+      _resolveUpdaterMessenger(context)
+        ?..clearSnackBars()
         ..showSnackBar(SnackBar(
           content: Text('Lux ${info.latestVersion}: $failLabel'),
           action: SnackBarAction(
@@ -971,7 +994,7 @@ Future<void> downloadAndInstall(
           'download HTTP ${response.statusCode} (${info.currentVersion} -> ${info.latestVersion})',
         );
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
+          _resolveUpdaterMessenger(context)?.showSnackBar(
             SnackBar(
               content: Text('Download failed — server returned ${response.statusCode}'),
               action: SnackBarAction(
@@ -1065,7 +1088,7 @@ Future<void> downloadAndInstall(
       appLog('UPDATE', 'file too small (${fileSize}B) — likely HTML. Preview: ${text.substring(0, text.length.clamp(0, 100))}');
       debugPrint('[Updater] file too small, probably HTML: $text');
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        _resolveUpdaterMessenger(context)?.showSnackBar(
           SnackBar(
             content: Text(
               'Download failed — received ${fileSize}B (expected ~37MB). '
@@ -1206,7 +1229,7 @@ Future<void> downloadAndInstall(
           'macOS DMG mount failed (${info.latestVersion}): ${mountResult.stderr}',
         );
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
+          _resolveUpdaterMessenger(context)?.showSnackBar(
             SnackBar(content: Text('Could not mount DMG: ${mountResult.stderr}')),
           );
         }
@@ -1218,7 +1241,7 @@ Future<void> downloadAndInstall(
         if (appPath == null || appPath.isEmpty) {
           appLog('UPDATE', 'Lux.app not found in mounted DMG at $mountPoint');
           if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
+            _resolveUpdaterMessenger(context)?.showSnackBar(
               const SnackBar(content: Text('Lux.app not found in downloaded DMG')),
             );
           }
@@ -1253,7 +1276,7 @@ Future<void> downloadAndInstall(
             'macOS ditto install failed (${info.latestVersion}): ${dittoResult.stderr}',
           );
           if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
+            _resolveUpdaterMessenger(context)?.showSnackBar(
               SnackBar(content: Text('Install failed: ${dittoResult.stderr}')),
             );
           }
@@ -1393,7 +1416,7 @@ Future<void> downloadAndInstall(
     );
     debugPrint('[Updater] download failed: $e');
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      _resolveUpdaterMessenger(context)?.showSnackBar(
         SnackBar(
           content: Text('Update failed: $e'),
           action: SnackBarAction(

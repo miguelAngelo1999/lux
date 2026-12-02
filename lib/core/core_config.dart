@@ -294,6 +294,19 @@ Future<void> writeLastNotifiedUpdateVersion(String? version) async {
   await _writePrefs(prefs);
 }
 
+/// Whether the one-time first-install macOS notification permission prompt has
+/// already been shown (or notifications were already enabled).
+Future<bool> readMacNotificationPrompted() async {
+  final prefs = await _readPrefs();
+  return prefs['macNotificationPrompted'] == true;
+}
+
+Future<void> writeMacNotificationPrompted(bool prompted) async {
+  final prefs = await _readPrefs();
+  prefs['macNotificationPrompted'] = prompted;
+  await _writePrefs(prefs);
+}
+
 /// Usage-reporting level: "off", "ops" (Basic) or "full". Absent defaults to
 /// "ops" (app health, crashes, version, and core incidents — never domains);
 /// users can switch to "off" at any time in Settings → Privacy.

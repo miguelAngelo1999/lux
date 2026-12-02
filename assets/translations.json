@@ -519,7 +519,13 @@
       "{count} selected": "{count} selecionados",
       "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} indisponível — usando {active} temporariamente; voltará automaticamente.",
       "Save without testing": "Salvar sem testar",
-      "Could not reach the proxy. Check your network connection and try again.": "Não foi possível alcançar o proxy. Verifique sua conexão de rede e tente novamente."
+      "Could not reach the proxy. Check your network connection and try again.": "Não foi possível alcançar o proxy. Verifique sua conexão de rede e tente novamente.",
+      "Allow Notifications": "Permitir notificações",
+      "Allow Lux to notify you about app updates, automatic proxy switches, and connection alerts.": "Permita que o Lux notifique você sobre atualizações do app, trocas automáticas de proxy e alertas de conexão.",
+      "Not Now": "Agora não",
+      "Notifications enabled": "Notificações ativadas",
+      "Turn on Allow Notifications for Lux in System Settings": "Ative Permitir Notificações para o Lux nos Ajustes do Sistema",
+      "macOS notifications are off — click to enable": "As notificações do macOS estão desativadas — clique para ativar"
     },
     "es": {
       "(None configured)": "(Ninguno configurado)",
@@ -1039,7 +1045,13 @@
       "{count} selected": "{count} seleccionados",
       "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} no disponible — usando {active} temporalmente; volverá automáticamente.",
       "Save without testing": "Guardar sin probar",
-      "Could not reach the proxy. Check your network connection and try again.": "No se pudo conectar con el proxy. Comprueba tu conexión de red e inténtalo de nuevo."
+      "Could not reach the proxy. Check your network connection and try again.": "No se pudo conectar con el proxy. Comprueba tu conexión de red e inténtalo de nuevo.",
+      "Allow Notifications": "Permitir notificaciones",
+      "Allow Lux to notify you about app updates, automatic proxy switches, and connection alerts.": "Permite que Lux te avise sobre actualizaciones de la app, cambios automáticos de proxy y alertas de conexión.",
+      "Not Now": "Ahora no",
+      "Notifications enabled": "Notificaciones activadas",
+      "Turn on Allow Notifications for Lux in System Settings": "Activa Permitir notificaciones para Lux en Ajustes del Sistema",
+      "macOS notifications are off — click to enable": "Las notificaciones de macOS están desactivadas — haz clic para activarlas"
     },
     "it": {
       "(None configured)": "(Nessuno configurato)",
@@ -1559,7 +1571,13 @@
       "{count} selected": "{count} selezionati",
       "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} non disponibile — in uso temporaneo {active}; tornerà automaticamente.",
       "Save without testing": "Salva senza testare",
-      "Could not reach the proxy. Check your network connection and try again.": "Impossibile raggiungere il proxy. Controlla la connessione di rete e riprova."
+      "Could not reach the proxy. Check your network connection and try again.": "Impossibile raggiungere il proxy. Controlla la connessione di rete e riprova.",
+      "Allow Notifications": "Consenti notifiche",
+      "Allow Lux to notify you about app updates, automatic proxy switches, and connection alerts.": "Consenti a Lux di avvisarti sugli aggiornamenti dell’app, sui cambi automatici di proxy e sugli avvisi di connessione.",
+      "Not Now": "Non ora",
+      "Notifications enabled": "Notifiche attivate",
+      "Turn on Allow Notifications for Lux in System Settings": "Attiva Consenti notifiche per Lux in Impostazioni di Sistema",
+      "macOS notifications are off — click to enable": "Le notifiche di macOS sono disattivate — fai clic per attivarle"
     },
     "fil": {
       "(None configured)": "(Walang naka-configure)",
@@ -2079,7 +2097,13 @@
       "{count} selected": "{count} napili",
       "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "Hindi magamit ang {preferred} — pansamantalang ginagamit ang {active}; babalik nang kusa.",
       "Save without testing": "I-save nang hindi sinusubukan",
-      "Could not reach the proxy. Check your network connection and try again.": "Hindi maabot ang proxy. Suriin ang iyong koneksyon sa network at subukan muli."
+      "Could not reach the proxy. Check your network connection and try again.": "Hindi maabot ang proxy. Suriin ang iyong koneksyon sa network at subukan muli.",
+      "Allow Notifications": "Payagan ang mga Notipikasyon",
+      "Allow Lux to notify you about app updates, automatic proxy switches, and connection alerts.": "Payagan ang Lux na abisuhan ka tungkol sa mga update ng app, awtomatikong paglipat ng proxy, at mga alerto sa koneksyon.",
+      "Not Now": "Hindi Muna",
+      "Notifications enabled": "Naka-on na ang mga notipikasyon",
+      "Turn on Allow Notifications for Lux in System Settings": "I-on ang Allow Notifications para sa Lux sa System Settings",
+      "macOS notifications are off — click to enable": "Naka-off ang mga notipikasyon sa macOS — i-click para i-on"
     },
     "zh": {
       "(None configured)": "（未配置）",
@@ -2599,7 +2623,13 @@
       "{count} selected": "已选 {count} 个",
       "{preferred} unavailable — temporarily using {active}; will switch back automatically.": "{preferred} 不可用 — 暂时使用 {active}，恢复后将自动切回。",
       "Save without testing": "跳过测试直接保存",
-      "Could not reach the proxy. Check your network connection and try again.": "无法连接到代理服务器，请检查网络连接后重试。"
+      "Could not reach the proxy. Check your network connection and try again.": "无法连接到代理服务器，请检查网络连接后重试。",
+      "Allow Notifications": "允许通知",
+      "Allow Lux to notify you about app updates, automatic proxy switches, and connection alerts.": "允许 Lux 向您通知应用更新、自动代理切换和连接提醒。",
+      "Not Now": "暂不",
+      "Notifications enabled": "通知已开启",
+      "Turn on Allow Notifications for Lux in System Settings": "请在“系统设置”中为 Lux 开启“允许通知”",
+      "macOS notifications are off — click to enable": "macOS 通知已关闭 — 点击开启"
     }
   }
 }

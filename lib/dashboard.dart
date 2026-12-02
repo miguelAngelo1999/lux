@@ -6,9 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:lux/core/core_config.dart'
     show
         readLastNotifiedUpdateVersion,
+        readMacNotificationPrompted,
         shouldSkipUpdateCheck,
         writeLastNotifiedUpdateVersion,
         writeLastUpdateCheckAt,
+        writeMacNotificationPrompted,
         writePendingUpdateVersion;
 import 'package:lux/model/app.dart';
 import 'package:lux/pages/connections_page.dart';
@@ -19,11 +21,17 @@ import 'package:lux/pages/settings_page.dart';
 import 'package:lux/theme.dart';
 import 'package:lux/util/notifier.dart';
 import 'package:lux/util/updater.dart'
-    show UpdateInfo, checkForUpdate, showUpdateDialog;
+    show
+        UpdateInfo,
+        checkForUpdate,
+        clearUpdaterMessengerKey,
+        setUpdaterMessengerKey,
+        showUpdateDialog;
 import 'package:lux/util/window_surface.dart';
 import 'package:lux/widget/app_header_bar.dart';
 import 'package:lux/widget/app_sidebar.dart';
 import 'package:lux/widget/lux_icons.dart';
+import 'package:lux/widget/mac_notification_prompt.dart';
 import 'package:lux/widget/os_compat_banner.dart';
 import 'package:lux/widget/windows_service_banner.dart';
 import 'package:provider/provider.dart';
@@ -104,11 +112,35 @@ class _DashboardState extends State<Dashboard> with WindowListener {
   @override
   void initState() {
     super.initState();
+    setUpdaterMessengerKey(_contentMessengerKey);
     windowManager.addListener(this);
     _runUpdateCheck();
+    _maybePromptMacOSNotifications();
     _periodicUpdateTimer = Timer.periodic(
       backgroundUpdateCheckInterval,
       (_) => _runUpdateCheck(isPeriodic: true),
+    );
+  }
+
+  /// On first install on macOS, asks once to allow system notifications once
+  /// the window is visible. If notifications are already enabled, records the
+  /// flag quietly; if declined, the sidebar button stays visible while off.
+  Future<void> _maybePromptMacOSNotifications() async {
+    if (!notifier.isMacOSPlatform) return;
+    await Future.delayed(const Duration(milliseconds: 1200));
+    if (!mounted) return;
+    final enabled = await notifier.refreshMacOSNotificationStatus();
+    if (!mounted) return;
+    if (enabled) {
+      await writeMacNotificationPrompted(true);
+      return;
+    }
+    if (await readMacNotificationPrompted()) return;
+    await writeMacNotificationPrompted(true);
+    if (!mounted) return;
+    await showMacOSNotificationPromptDialog(
+      context,
+      messengerKey: _contentMessengerKey,
     );
   }
 
@@ -161,6 +193,7 @@ class _DashboardState extends State<Dashboard> with WindowListener {
 
   @override
   void dispose() {
+    clearUpdaterMessengerKey(_contentMessengerKey);
     _periodicUpdateTimer?.cancel();
     windowManager.removeListener(this);
     super.dispose();

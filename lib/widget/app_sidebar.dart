@@ -9,6 +9,7 @@ import 'package:lux/error.dart';
 import 'package:lux/model/app.dart';
 import 'package:lux/theme.dart';
 import 'package:lux/tr.dart';
+import 'package:lux/util/notifier.dart';
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/updater.dart'
     show
@@ -22,6 +23,7 @@ import 'package:lux/util/updater.dart'
 import 'package:lux/util/window_surface.dart';
 import 'package:lux/widget/app_bottom_bar.dart' show TrafficState, getModeLabel;
 import 'package:lux/widget/lux_icons.dart';
+import 'package:lux/widget/mac_notification_prompt.dart';
 import 'package:provider/provider.dart';
 import 'package:version/version.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -322,6 +324,7 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   void initState() {
     super.initState();
     _refreshSettingsAndVersion();
+    unawaited(notifier.refreshMacOSNotificationStatus());
     windowManager.addListener(this);
     widget.coreManager.coreGeneration.addListener(_onCoreGenerationChanged);
     _connectTrafficChannel();
@@ -331,6 +334,7 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   void onWindowFocus() {
     _isWindowHidden = false;
     _refreshSettingsAndVersion();
+    unawaited(notifier.refreshMacOSNotificationStatus());
     if (_trafficChannel == null) {
       _connectTrafficChannel();
     }
@@ -362,6 +366,57 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
     // ignore: use_build_context_synchronously
     Provider.of<AppStateModel>(context, listen: false)
         .updateAdvancedMode(enabled);
+  }
+
+  Widget _buildMacNotificationButton(BuildContext context, LuxTokens tokens) {
+    return Tooltip(
+      message: tl(context, 'macOS notifications are off — click to enable'),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: const Key('sidebar-enable-notifications'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => enableMacOSNotifications(
+            context,
+            messengerKey: widget.messengerKey,
+          ),
+          child: Container(
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: tokens.amber.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: tokens.amber.withValues(alpha: 0.45),
+                width: 0.75,
+              ),
+            ),
+            child: Row(
+              children: [
+                LuxIcon(
+                  LuxGlyph.bellOff,
+                  size: 12,
+                  color: tokens.amber,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TText(
+                    'Allow Notifications',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.amber,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildModePill(
@@ -502,6 +557,18 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
             ),
           ),
         ),
+        // macOS notification prompt button (shown only while notifications are off)
+        if (notifier.isMacOSPlatform)
+          ValueListenableBuilder<bool?>(
+            valueListenable: notifier.macOSNotificationsEnabledNotifier,
+            builder: (context, enabled, _) {
+              if (enabled != false) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 2),
+                child: _buildMacNotificationButton(context, tokens),
+              );
+            },
+          ),
         // Simple / Advanced interface mode switcher
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 2),

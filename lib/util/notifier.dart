@@ -22,6 +22,24 @@ class Notifier {
   var id = 0;
   bool _macPermissionsRequested = false;
 
+  /// Live macOS notification permission status (`true` = allowed/provisional,
+  /// `false` = off / not determined, `null` = not checked yet or non-macOS).
+  final ValueNotifier<bool?> macOSNotificationsEnabledNotifier =
+      ValueNotifier<bool?>(null);
+
+  /// Optional test hooks so unit/widget tests can simulate macOS notification
+  /// states without hitting UNUserNotificationCenter or launching System Settings.
+  @visibleForTesting
+  bool? debugIsMacOSOverride;
+  @visibleForTesting
+  Future<bool?> Function()? debugCheckMacOSNotifications;
+  @visibleForTesting
+  Future<bool?> Function()? debugRequestMacOSNotifications;
+  @visibleForTesting
+  Future<bool> Function()? debugOpenMacOSNotificationSettings;
+
+  bool get isMacOSPlatform => debugIsMacOSOverride ?? Platform.isMacOS;
+
   /// Optional handler invoked when the user clicks a `new_release` OS
   /// notification. Wired by Home to bring the Lux window forward and open the
   /// in-app update confirmation dialog.
@@ -30,12 +48,13 @@ class Notifier {
   Future<void> ensureInitialized() async {
     final DarwinInitializationSettings initializationSettingsDarwin =
         DarwinInitializationSettings(
-      // Without an alert permission request macOS never shows the "allow
-      // notifications?" prompt and silently drops every notification, so
-      // Lux showed none. Ask once at init (macOS remembers the answer).
-      requestAlertPermission: true,
-      requestBadgePermission: true,
-      requestSoundPermission: true,
+      // Do not trigger the OS permission prompt before the window is visible;
+      // Dashboard runs a polite first-install prompt and requests permission
+      // interactively once the UI is ready (and AppSidebar lets the user
+      // re-enable notifications anytime if off).
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
       defaultPresentAlert: true,
       defaultPresentBanner: true,
       defaultPresentList: true,
@@ -65,27 +84,97 @@ class Notifier {
     }
   }
 
-  Future<bool> _ensureMacOSAuthorized() async {
+  /// Queries macOS UNUserNotificationCenter authorization status and updates
+  /// [macOSNotificationsEnabledNotifier]. Returns `true` on non-macOS.
+  Future<bool> refreshMacOSNotificationStatus() async {
+    if (!isMacOSPlatform) return true;
     try {
+      if (debugCheckMacOSNotifications != null) {
+        final enabled = await debugCheckMacOSNotifications!();
+        if (enabled != null) {
+          macOSNotificationsEnabledNotifier.value = enabled;
+          return enabled;
+        }
+        return true;
+      }
       final mac = flutterLocalNotificationsPlugin
           .resolvePlatformSpecificImplementation<
               MacOSFlutterLocalNotificationsPlugin>();
       if (mac == null) return true;
-      var perms = await mac.checkPermissions();
+      final perms = await mac.checkPermissions();
       if (perms == null) return true;
-      if (perms.isEnabled || perms.isProvisionalEnabled) return true;
+      final enabled = perms.isEnabled || perms.isProvisionalEnabled;
+      macOSNotificationsEnabledNotifier.value = enabled;
+      return enabled;
+    } catch (e) {
+      debugPrint('[Notifier] macOS permission check failed: $e');
+      return macOSNotificationsEnabledNotifier.value ?? true;
+    }
+  }
+
+  /// Explicitly requests macOS notification permissions (alert, badge, sound),
+  /// refreshes [macOSNotificationsEnabledNotifier], and returns whether
+  /// notifications are now enabled.
+  Future<bool> requestMacOSNotificationPermission() async {
+    if (!isMacOSPlatform) return true;
+    _macPermissionsRequested = true;
+    try {
+      if (debugRequestMacOSNotifications != null) {
+        final granted = await debugRequestMacOSNotifications!();
+        final current = await refreshMacOSNotificationStatus();
+        final enabled = granted == true || current;
+        macOSNotificationsEnabledNotifier.value = enabled;
+        return enabled;
+      }
+      final mac = flutterLocalNotificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              MacOSFlutterLocalNotificationsPlugin>();
+      if (mac == null) return true;
+      final granted = await mac.requestPermissions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      if (granted == true) {
+        macOSNotificationsEnabledNotifier.value = true;
+        return true;
+      }
+      return await refreshMacOSNotificationStatus();
+    } catch (e) {
+      debugPrint('[Notifier] macOS permission request failed: $e');
+      return false;
+    }
+  }
+
+  /// Opens macOS System Settings → Notifications (directing to Lux when
+  /// supported on macOS 13+, with fallback to the Notifications pane).
+  Future<bool> openMacOSNotificationSettings() async {
+    if (!isMacOSPlatform) return false;
+    if (debugOpenMacOSNotificationSettings != null) {
+      return await debugOpenMacOSNotificationSettings!();
+    }
+    const candidates = [
+      'x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.github.igoogolx.lux',
+      'x-apple.systempreferences:com.apple.Notifications-Settings.extension',
+      'x-apple.systempreferences:com.apple.preference.notifications',
+    ];
+    for (final uri in candidates) {
+      try {
+        final res = await Process.run('/usr/bin/open', [uri]);
+        if (res.exitCode == 0) return true;
+      } catch (e) {
+        debugPrint('[Notifier] open $uri failed: $e');
+      }
+    }
+    return false;
+  }
+
+  Future<bool> _ensureMacOSAuthorized() async {
+    try {
+      final currentlyEnabled = await refreshMacOSNotificationStatus();
+      if (currentlyEnabled) return true;
       if (!_macPermissionsRequested) {
-        _macPermissionsRequested = true;
-        final granted = await mac.requestPermissions(
-          alert: true,
-          badge: true,
-          sound: true,
-        );
-        if (granted == true) return true;
-        perms = await mac.checkPermissions();
-        if (perms != null && (perms.isEnabled || perms.isProvisionalEnabled)) {
-          return true;
-        }
+        return await requestMacOSNotificationPermission();
       }
       return false;
     } catch (e) {
