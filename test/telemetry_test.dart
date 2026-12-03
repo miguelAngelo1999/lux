@@ -514,4 +514,46 @@ void main() {
     expect(testResult.route, isNot('busy'));
     expect(calls, 2);
   });
+
+  test('forwardRecentDiagnosticLogs filters routine TCP reset, dial, 403, and DNS warning floods',
+      () async {
+    final payloads = <Map<String, dynamic>>[];
+    telemetryPostOverride = (raw) async {
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+
+    await initTelemetry(
+      uuid: 'u-noise-filter',
+      level: TelemetryLevel.ops,
+      versionOverride: '1.50.156',
+      osVersionOverride: 'windows 10',
+    );
+
+    final tmpDir = await Directory.systemTemp.createTemp('lux_telem_noise_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+    final logsDir = Directory('${tmpDir.path}/logs');
+    await logsDir.create(recursive: true);
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await File('${logsDir.path}/core.log').writeAsString([
+      jsonEncode({'level': 'warning', 'msg': '[TCP], fail to input: read tcp4 192.168.1.2:5000->10.8.0.1:8082: wsarecv: reset', 'time': nowIso}),
+      jsonEncode({'level': 'warning', 'msg': '[TCP], fail to output: read tcp 127.0.0.1:1090->127.0.0.1:5001: wsarecv: reset', 'time': nowIso}),
+      jsonEncode({'level': 'warning', 'msg': '[TCP], relay ended: download: write tcp: wsasend: aborted', 'time': nowIso}),
+      jsonEncode({'level': 'warning', 'msg': '[TCP], [DIAL_FAIL] web.whatsapp.com:443 via PROXY — i/o timeout', 'time': nowIso}),
+      jsonEncode({'level': 'warning', 'msg': '[TCP], [DENY] [PROXY_DENIED] [HTTP 403] HEAD http://dl.google.com/foo', 'time': nowIso}),
+      jsonEncode({'level': 'warning', 'msg': '[DNS], fail to handle dns message: err: all DNS requests failed', 'time': nowIso}),
+      jsonEncode({'level': 'warning', 'msg': '[pac-registry] failed to compile PAC for proxy p1 from http://wpad.wpad.dat', 'time': nowIso}),
+      jsonEncode({'level': 'warning', 'msg': '[TCP], [DENY] [PROXY_DENIED] [HTTP 407] api.example.com:443', 'time': nowIso}),
+      jsonEncode({'level': 'error', 'msg': '[EXECUTOR], wintun setup failed: access denied', 'time': nowIso}),
+    ].join('\n'));
+
+    final count = await forwardRecentDiagnosticLogs(tmpDir.path);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(count, 3);
+    final events = (payloads.single['events'] as List).cast<Map<String, dynamic>>();
+    expect(events.any((e) => e['msg'].toString().contains('[pac-registry]')), isTrue);
+    expect(events.any((e) => e['msg'].toString().contains('407')), isTrue);
+    expect(events.any((e) => e['msg'].toString().contains('wintun setup failed')), isTrue);
+  });
 }

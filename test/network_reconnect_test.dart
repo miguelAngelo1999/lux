@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
@@ -526,6 +527,73 @@ void main() {
       expect(appState.pausedForNoNetwork, isTrue);
       expect(appState.isStarted, isFalse);
       expect(scheduledAutoResume, isTrue);
+    });
+  });
+
+  group('Window close-to-tray exit guard (decideAppExitResponse)', () {
+    test('Windows X-button close hides to tray without killing lux_core or stopping telemetry',
+        () async {
+      var hidden = false;
+      var flushed = false;
+      var exitedCore = false;
+
+      final res = await decideAppExitResponse(
+        isWindows: true,
+        isMacOS: false,
+        explicitExitRequested: false,
+        isPreventClose: () async => true,
+        hideToTray: () async => hidden = true,
+        flushTelemetry: () async => flushed = true,
+        safeExitCore: () async => exitedCore = true,
+      );
+
+      expect(res, AppExitResponse.cancel);
+      expect(hidden, isTrue);
+      expect(flushed, isFalse);
+      expect(exitedCore, isFalse);
+    });
+
+    test('Windows explicit tray Quit flushes telemetry, stops core, and exits',
+        () async {
+      var hidden = false;
+      var flushed = false;
+      var exitedCore = false;
+
+      final res = await decideAppExitResponse(
+        isWindows: true,
+        isMacOS: false,
+        explicitExitRequested: true,
+        isPreventClose: () async => true,
+        hideToTray: () async => hidden = true,
+        flushTelemetry: () async => flushed = true,
+        safeExitCore: () async => exitedCore = true,
+      );
+
+      expect(res, AppExitResponse.exit);
+      expect(hidden, isFalse);
+      expect(flushed, isTrue);
+      expect(exitedCore, isTrue);
+    });
+
+    test('macOS Cmd+Q still flushes telemetry, stops core, and exits', () async {
+      var hidden = false;
+      var flushed = false;
+      var exitedCore = false;
+
+      final res = await decideAppExitResponse(
+        isWindows: false,
+        isMacOS: true,
+        explicitExitRequested: false,
+        isPreventClose: () async => true,
+        hideToTray: () async => hidden = true,
+        flushTelemetry: () async => flushed = true,
+        safeExitCore: () async => exitedCore = true,
+      );
+
+      expect(res, AppExitResponse.exit);
+      expect(hidden, isFalse);
+      expect(flushed, isTrue);
+      expect(exitedCore, isTrue);
     });
   });
 }

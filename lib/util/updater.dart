@@ -1209,28 +1209,47 @@ Future<void> downloadAndInstall(
       // Never list or `find /Volumes` — traversing /Volumes opens mounted USB
       // and external disks, triggering macOS TCC's "access files on a removable
       // volume" prompt on every update.
+      // Retry up to 3 times on transient macOS EAGAIN ("Resource temporarily
+      // unavailable") or diskarbitrationd contention right after download.
       final mountDir = Directory(
         '${tmp.path}/lux_dmg_mount_${DateTime.now().millisecondsSinceEpoch}',
       );
       await mountDir.create(recursive: true);
       final mountPoint = mountDir.path;
 
-      final mountResult = await Process.run(
-        'hdiutil',
-        buildMacOsDmgAttachArgs(file.path, mountPoint),
-      );
-      if (mountResult.exitCode != 0) {
+      ProcessResult? mountResult;
+      Object? lastMountErr;
+      for (int attempt = 1; attempt <= 3; attempt++) {
+        try {
+          final res = await Process.run(
+            'hdiutil',
+            buildMacOsDmgAttachArgs(file.path, mountPoint),
+          );
+          mountResult = res;
+          lastMountErr = null;
+          if (res.exitCode == 0) break;
+          appLog('UPDATE', 'hdiutil attach attempt $attempt/3 failed (exit=${res.exitCode}): ${res.stderr}');
+        } on ProcessException catch (e) {
+          lastMountErr = e;
+          appLog('UPDATE', 'hdiutil attach attempt $attempt/3 threw: $e');
+        }
+        if (attempt < 3) {
+          await Future.delayed(Duration(seconds: attempt));
+        }
+      }
+      if (lastMountErr != null || mountResult == null || mountResult.exitCode != 0) {
         try {
           await mountDir.delete();
         } catch (_) {}
-        appLog('UPDATE', 'hdiutil attach failed: ${mountResult.stderr}');
+        final detail = lastMountErr?.toString() ?? '${mountResult?.stderr ?? "unknown error"}';
+        appLog('UPDATE', 'hdiutil attach failed after retries: $detail');
         telem.telemetryError(
           'update-failed',
-          'macOS DMG mount failed (${info.latestVersion}): ${mountResult.stderr}',
+          'macOS DMG mount failed (${info.latestVersion}): $detail',
         );
         if (context.mounted) {
           _resolveUpdaterMessenger(context)?.showSnackBar(
-            SnackBar(content: Text('Could not mount DMG: ${mountResult.stderr}')),
+            SnackBar(content: Text('Could not mount DMG: $detail')),
           );
         }
         return;

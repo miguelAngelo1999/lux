@@ -562,9 +562,19 @@ Future<int> forwardRecentDiagnosticLogs(
             if (obj is! Map) continue;
             final lvl = (obj['level'] ?? '').toString().toLowerCase();
             final m = (obj['msg'] ?? '').toString();
-            // Intentional user REJECT rules (ad/tracker blocks) are normal
-            // policy enforcement, not core errors — skip them from telemetry.
-            if (m.contains('[RULE_REJECT]')) continue;
+            // Intentional user REJECT rules (ad/tracker blocks), routine remote
+            // TCP resets/aborts, transient per-connection dial/DNS warnings, and
+            // corporate proxy 403 policy blocks are high-volume normal traffic,
+            // not core bugs — skip them from telemetry so real incidents stand out.
+            if (m.contains('[RULE_REJECT]') ||
+                m.contains('fail to input:') ||
+                m.contains('fail to output:') ||
+                m.contains('relay ended:') ||
+                m.contains('[DIAL_FAIL]') ||
+                m.contains('[PROXY_DENIED] [HTTP 403]') ||
+                m.contains('fail to handle dns message')) {
+              continue;
+            }
             final isDiag = lvl == 'error' ||
                 lvl == 'fatal' ||
                 lvl == 'panic' ||
@@ -572,10 +582,12 @@ Future<int> forwardRecentDiagnosticLogs(
                     (m.contains('[pac') ||
                         m.contains('PAC') ||
                         m.contains('WFP') ||
-                        m.contains('DENY') ||
                         m.contains('407') ||
-                        m.contains('403') ||
-                        m.contains('fail')));
+                        m.contains('PROXY_RESET') ||
+                        m.contains('wintun') ||
+                        m.contains('utun') ||
+                        m.contains('cert') ||
+                        m.contains('elevation')));
             if (!isDiag || m.isEmpty) continue;
             final parsed = DateTime.tryParse((obj['time'] ?? '').toString());
             if (parsed == null || parsed.toUtc().isBefore(cutoff)) continue;

@@ -38,6 +38,51 @@ import 'package:window_manager/window_manager.dart';
 import 'core/core_config.dart';
 import 'util/cert_trust.dart';
 
+/// Decides how Flutter's `AppLifecycleListener.onExitRequested` should behave.
+///
+/// On Windows, clicking the window's `X` button sends `WM_CLOSE`, which
+/// Flutter's `WindowsLifecycleManager` dispatches to `onExitRequested` even when
+/// `window_manager.setPreventClose(true)` is enabled. Calling `safeExit()` there
+/// killed `lux_core.exe` (dropping active AnyDesk/TCP sessions) and caused the
+/// watchdog to respawn the core 4 seconds later while the app hid to tray.
+///
+/// When [isWindows] is true, [explicitExitRequested] is false, and
+/// [isPreventClose] returns true, this hides the window to the tray and returns
+/// [AppExitResponse.cancel] without touching `lux_core` or stopping telemetry.
+@visibleForTesting
+Future<AppExitResponse> decideAppExitResponse({
+  required bool isWindows,
+  required bool isMacOS,
+  required bool explicitExitRequested,
+  required Future<bool> Function() isPreventClose,
+  required Future<void> Function() hideToTray,
+  required Future<void> Function() flushTelemetry,
+  required Future<void> Function() safeExitCore,
+}) async {
+  if (isWindows && !explicitExitRequested) {
+    bool preventClose = false;
+    try {
+      preventClose = await isPreventClose();
+    } catch (_) {}
+    if (preventClose) {
+      appLog(
+        'APP',
+        'window close intercepted — hiding to tray without stopping lux_core',
+      );
+      try {
+        await hideToTray();
+      } catch (_) {}
+      return AppExitResponse.cancel;
+    }
+  }
+
+  await flushTelemetry();
+  if (isMacOS || isWindows) {
+    await safeExitCore();
+  }
+  return AppExitResponse.exit;
+}
+
 class Home extends StatefulWidget {
   final ClientMode clientMode;
 
@@ -383,6 +428,7 @@ class _HomeState extends State<Home>
   WebSocketChannel? eventChannel;
   StreamSubscription? _eventChannelSub;
   late final AppLifecycleListener _listener;
+  bool _explicitExitRequested = false;
   var needRestart = false;
   dynamic coreError;
   bool _quickEditMode = false;
@@ -833,6 +879,7 @@ class _HomeState extends State<Home>
               }
             case 'exit_app':
               {
+                _explicitExitRequested = true;
                 await telem
                     .flushTelemetry(stopTimer: true)
                     .timeout(const Duration(seconds: 3), onTimeout: () {});
@@ -1278,14 +1325,23 @@ class _HomeState extends State<Home>
     }
   }
 
-  Future<AppExitResponse> _handleExitRequest() async {
-    await telem
-        .flushTelemetry(stopTimer: true)
-        .timeout(const Duration(seconds: 3), onTimeout: () {});
-    if (Platform.isMacOS || Platform.isWindows) {
-      await coreManager?.safeExit();
-    }
-    return AppExitResponse.exit;
+  Future<AppExitResponse> _handleExitRequest() {
+    return decideAppExitResponse(
+      isWindows: Platform.isWindows,
+      isMacOS: Platform.isMacOS,
+      explicitExitRequested: _explicitExitRequested,
+      isPreventClose: () => windowManager.isPreventClose(),
+      hideToTray: () async {
+        await windowManager.hide();
+        await windowManager.setSkipTaskbar(true);
+      },
+      flushTelemetry: () => telem
+          .flushTelemetry(stopTimer: true)
+          .timeout(const Duration(seconds: 3), onTimeout: () {}),
+      safeExitCore: () async {
+        await coreManager?.safeExit();
+      },
+    );
   }
 
   @override
@@ -1439,6 +1495,10 @@ class _HomeState extends State<Home>
         }
       }
     } else if (key == 'exit_app') {
+      _explicitExitRequested = true;
+      await telem
+          .flushTelemetry(stopTimer: true)
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
       await coreManager?.exitCore();
       exit(0);
     }
