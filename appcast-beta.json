@@ -1,17 +1,17 @@
 {
-  "version": "1.50.155",
+  "version": "1.50.156",
   "channel": "beta",
-  "notes": "fix(rules): preserve subtle low-alpha tint and readable contrast on disabled/group-off rows",
+  "notes": "feat(telemetry): log appId, findProc, luxToken in app-start and diagnostic snapshots",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "ca040a4347e80f986b823e68b4c879fc2dac17f0d760cfcab9d43c4f55663260",
-    "size": 46492610,
-    "version": "1.50.155"
+    "sha256": "7e1023d3bc9478b73320a8f56c5716b9d9d1070253bf7fb8f53ce43cf76b8a4f",
+    "size": 46503939,
+    "version": "1.50.156"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "9bd81968f67b62d545246e986ce4debcf0c58948519ae214312ca40a33bceb85",
-    "size": 26223775,
-    "version": "1.50.155"
+    "sha256": "0230b207b1a21c18399d58ef2cb053f12872728c4ce2b70f8cb3ed020bbc9e0d",
+    "size": 26269883,
+    "version": "1.50.156"
   }
 }
