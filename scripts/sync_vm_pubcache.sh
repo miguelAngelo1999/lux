@@ -4,7 +4,13 @@
 # an empty stub. Fixes the recurring "no versions of X match" / empty-stub
 # failures that break `flutter pub get --offline` on the VM.
 set -u
-VM="Windows 11 (1)"
+VM="${LUX_PARALLELS_VM:-}"
+if [ -z "$VM" ]; then
+  VM=$(prlctl list -a --no-header -o name 2>/dev/null | head -n1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+fi
+if [ -z "$VM" ]; then
+  VM="Windows 11 (1)"
+fi
 MAC_CACHE="$HOME/.pub-cache/hosted/pub.dev"
 VM_CACHE='C:\Users\virgoh\AppData\Local\Pub\Cache\hosted\pub.dev'
 LOCK="/Users/virgoh/lux-clean/pubspec.lock"
