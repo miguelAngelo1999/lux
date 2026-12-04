@@ -2421,8 +2421,16 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
       final connected = await mgr.getIsStarted().catchError((_) => false);
       final elevated = await mgr.isCoreAdmin().catchError((_) => false);
       String modeStr = 'unknown';
+      bool? appId;
+      bool? findProc;
+      bool? luxToken;
       try {
         final s = await mgr.getSetting();
+        final idStatus = mgr.lastAppIdentityStatus;
+        appId = idStatus?.enabled ?? s.sendAppIdentity;
+        findProc = idStatus?.findTcpProcess ??
+            ((s.shouldFindProcess ?? false) || s.sendAppIdentity);
+        luxToken = idStatus?.luxTokenLoaded ?? false;
         telem.setTelemetryProxyPort(s.localServerPort);
         modeStr = s.mode == ProxyMode.tun
             ? 'tun'
@@ -2445,12 +2453,16 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
 
       telem.telemetryOp(
         'diagnostic-snapshot',
-        'opt-in connected=$connected mode=$modeStr elevated=$elevated proxyKind=$proxyKind',
+        'opt-in connected=$connected mode=$modeStr elevated=$elevated proxyKind=$proxyKind'
+            '${appId != null ? " appId=$appId findProc=$findProc luxToken=$luxToken" : ""}',
         extra: {
           'connected': connected,
           'mode': modeStr,
           'elevated': elevated,
           'proxyKind': proxyKind,
+          if (appId != null) 'appId': appId,
+          if (findProc != null) 'findProc': findProc,
+          if (luxToken != null) 'luxToken': luxToken,
           if (Platform.isWindows)
             'limited': mgr.appState.windowsLimitedMode,
         },

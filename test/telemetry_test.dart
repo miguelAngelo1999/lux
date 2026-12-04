@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lux/core/core_manager.dart';
 import 'package:lux/util/telemetry.dart';
 import 'package:lux/util/utils.dart';
 
@@ -555,5 +556,26 @@ void main() {
     expect(events.any((e) => e['msg'].toString().contains('[pac-registry]')), isTrue);
     expect(events.any((e) => e['msg'].toString().contains('407')), isTrue);
     expect(events.any((e) => e['msg'].toString().contains('wintun setup failed')), isTrue);
+  });
+
+  test('CoreManager.parseAppIdentityStatus reads core payload and falls back cleanly', () {
+    final full = CoreManager.parseAppIdentityStatus({
+      'setting': {'sendAppIdentity': true},
+      'appIdentityStatus': {
+        'enabled': true,
+        'findTcpProcess': true,
+        'luxTokenLoaded': true,
+      },
+    });
+    expect(full.enabled, isTrue);
+    expect(full.findTcpProcess, isTrue);
+    expect(full.luxTokenLoaded, isTrue);
+
+    final fallback = CoreManager.parseAppIdentityStatus({
+      'setting': {'sendAppIdentity': false, 'shouldFindProcess': false},
+    });
+    expect(fallback.enabled, isFalse);
+    expect(fallback.findTcpProcess, isFalse);
+    expect(fallback.luxTokenLoaded, isFalse);
   });
 }

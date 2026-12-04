@@ -107,6 +107,11 @@ class CoreManager {
   /// widgets like AppBottomBar can refresh mode badges and reconnect sockets.
   final ValueNotifier<int> coreGeneration = ValueNotifier<int>(0);
 
+  /// Latest app-identity / process-lookup / X-Lux-Token status returned by
+  /// `GET /setting` (updated on every `getSetting()` call).
+  ({bool enabled, bool findTcpProcess, bool luxTokenLoaded})?
+      lastAppIdentityStatus;
+
   late String baseHttpUrl;
   late String baseWsUrl;
   WebSocketChannel? _trafficChannel;
@@ -1585,13 +1590,57 @@ class CoreManager {
     return _eventChannel;
   }
 
+  /// Extracts `{enabled, findTcpProcess, luxTokenLoaded}` from a `GET /setting`
+  /// JSON body, falling back cleanly when talking to older `lux_core` builds
+  /// that do not include `appIdentityStatus`.
+  static ({bool enabled, bool findTcpProcess, bool luxTokenLoaded})
+      parseAppIdentityStatus(
+    Map<String, dynamic> data, {
+    Setting? parsedSetting,
+  }) {
+    final st = data['appIdentityStatus'];
+    if (st is Map) {
+      return (
+        enabled: st['enabled'] == true,
+        findTcpProcess: st['findTcpProcess'] == true,
+        luxTokenLoaded: st['luxTokenLoaded'] == true,
+      );
+    }
+    final setting = parsedSetting ??
+        (data['setting'] is Map<String, dynamic>
+            ? Setting.fromJson(data['setting'] as Map<String, dynamic>)
+            : null);
+    if (setting != null) {
+      return (
+        enabled: setting.sendAppIdentity,
+        findTcpProcess: (setting.shouldFindProcess ?? false) ||
+            setting.sendAppIdentity,
+        luxTokenLoaded: false,
+      );
+    }
+    return (enabled: true, findTcpProcess: true, luxTokenLoaded: false);
+  }
+
   Future<Setting> getSetting() async {
     final res = await dio.get('$baseHttpUrl/setting');
-    if (!(res.data.containsKey('setting') &&
-        res.data['setting'] is Map<String, dynamic>)) {
+    final data = res.data;
+    if (!(data is Map<String, dynamic> &&
+        data.containsKey('setting') &&
+        data['setting'] is Map<String, dynamic>)) {
       throw Exception('invalid setting data');
     }
-    return Setting.fromJson(res.data["setting"]);
+    final setting = Setting.fromJson(data['setting'] as Map<String, dynamic>);
+    lastAppIdentityStatus = parseAppIdentityStatus(data, parsedSetting: setting);
+    return setting;
+  }
+
+  Future<({bool enabled, bool findTcpProcess, bool luxTokenLoaded})>
+      getAppIdentityStatus() async {
+    try {
+      await getSetting();
+      if (lastAppIdentityStatus != null) return lastAppIdentityStatus!;
+    } catch (_) {}
+    return (enabled: true, findTcpProcess: true, luxTokenLoaded: false);
   }
 
   Future<void> deleteProxies(List<String> ids) async {

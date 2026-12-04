@@ -1173,6 +1173,11 @@ class _HomeState extends State<Home>
     if (mgr == null) return;
     try {
       final setting = await mgr.getSetting();
+      final idStatus = mgr.lastAppIdentityStatus;
+      final appId = idStatus?.enabled ?? setting.sendAppIdentity;
+      final findProc = idStatus?.findTcpProcess ??
+          ((setting.shouldFindProcess ?? false) || setting.sendAppIdentity);
+      final luxToken = idStatus?.luxTokenLoaded ?? false;
       telem.setTelemetryProxyPort(setting.localServerPort);
       if (_reportedAppStart) return;
       _reportedAppStart = true;
@@ -1194,13 +1199,17 @@ class _HomeState extends State<Home>
       telem.telemetryOp(
         'app-start',
         'mode=$modeStr elevated=$elevated channel=${beta ? "beta" : "stable"} '
-            'proxies=${proxies.proxies.length} rules=${rules.length}',
+            'proxies=${proxies.proxies.length} rules=${rules.length} '
+            'appId=$appId findProc=$findProc luxToken=$luxToken',
         extra: {
           'mode': modeStr,
           'elevated': elevated,
           'channel': beta ? 'beta' : 'stable',
           'proxies': proxies.proxies.length,
           'rules': rules.length,
+          'appId': appId,
+          'findProc': findProc,
+          'luxToken': luxToken,
           if (Platform.isWindows) 'limited': appState.windowsLimitedMode,
         },
       );
