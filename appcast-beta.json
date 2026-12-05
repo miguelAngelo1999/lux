@@ -1,17 +1,17 @@
 {
-  "version": "1.50.156",
+  "version": "1.50.157",
   "channel": "beta",
-  "notes": "feat(telemetry): log appId, findProc, luxToken in app-start and diagnostic snapshots",
+  "notes": "fix(cert): verify macOS SecTrust SSL trust and harden bundle install in Flutter UI",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "7e1023d3bc9478b73320a8f56c5716b9d9d1070253bf7fb8f53ce43cf76b8a4f",
-    "size": 46503939,
-    "version": "1.50.156"
+    "sha256": "39ccaa235e4cfcd9e2d5657b2cdb47ec15309851fd400ab1d91c4f7e3bfe0e30",
+    "size": 46642220,
+    "version": "1.50.157"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "0230b207b1a21c18399d58ef2cb053f12872728c4ce2b70f8cb3ed020bbc9e0d",
-    "size": 26269883,
-    "version": "1.50.156"
+    "sha256": "c90f1a521a192892bae8f15cdebc2bdc4979d405d3a98d6f4fa227e1a880c9d4",
+    "size": 26227863,
+    "version": "1.50.157"
   }
 }
