@@ -1026,7 +1026,14 @@ class CoreManager {
     if (coreElevated) {
       try {
         await installCert(pem);
-        return;
+        if (!Platform.isMacOS) return;
+        var verified = await isCertInSystemStore(pem: pem);
+        if (!verified) {
+          await clearMacOSUserCertOverrides(pem);
+          verified = await isCertInSystemStore(pem: pem);
+        }
+        if (verified) return;
+        appLog('CERT', 'elevated core installCert finished on macOS but SecTrust verification remained false; falling back to OS prompt');
       } catch (e) {
         appLog('CERT', 'elevated core installCert failed (${formatCoreError(e)}); falling back to OS prompt');
       }

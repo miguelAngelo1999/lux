@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lux/util/cert_trust.dart';
 
@@ -48,6 +49,37 @@ CQoLDA0ODxA=
     test('fetchRootCaPem returns null for invalid host without throwing', () async {
       final res = await fetchRootCaPem('127.0.0.1:59999');
       expect(res, isNull);
+    });
+
+    test('isCertInSystemStore rejects untrusted self-signed CA on macOS', () async {
+      if (!Platform.isMacOS) return;
+      final dir = await Directory.systemTemp.createTemp('lux_cert_test_');
+      try {
+        final keyPath = '${dir.path}/ca.key';
+        final pemPath = '${dir.path}/ca.pem';
+        final gen = await Process.run('/usr/bin/openssl', [
+          'req',
+          '-x509',
+          '-newkey',
+          'rsa:2048',
+          '-nodes',
+          '-keyout',
+          keyPath,
+          '-out',
+          pemPath,
+          '-days',
+          '1',
+          '-subj',
+          '/CN=Lux Ephemeral Untrusted Test CA',
+          '-addext',
+          'basicConstraints=critical,CA:TRUE',
+        ]);
+        expect(gen.exitCode, equals(0), reason: 'openssl stderr: ${gen.stderr}');
+        final untrustedPem = await File(pemPath).readAsString();
+        expect(await isCertInSystemStore(pem: untrustedPem), isFalse);
+      } finally {
+        await dir.delete(recursive: true);
+      }
     });
   });
 }
