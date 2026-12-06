@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lux/core/core_config.dart';
 import 'package:lux/util/cert_trust.dart';
+import 'package:lux/util/proxy_env.dart';
 
 void main() {
   group('CertTrust Tests', () {
@@ -80,6 +82,71 @@ CQoLDA0ODxA=
       } finally {
         await dir.delete(recursive: true);
       }
+    });
+  });
+
+
+  group('Runtime & Node.js CA Trust Tests', () {
+    test('requiredCaEnvKeys and allCaEnvKeys include Node, Python, curl, Deno, AWS', () {
+      expect(requiredCaEnvKeys, containsAll([
+        'NODE_EXTRA_CA_CERTS',
+        'SSL_CERT_FILE',
+        'REQUESTS_CA_BUNDLE',
+        'CURL_CA_BUNDLE',
+      ]));
+      expect(allCaEnvKeys, containsAll([
+        ...requiredCaEnvKeys,
+        'DENO_CERT',
+        'AWS_CA_BUNDLE',
+      ]));
+    });
+
+    test('CertCheckResult parses system & runtime trust diagnostics accurately', () {
+      final res = CertCheckResult.fromJson({
+        'intercepted': false,
+        'bumpDetected': true,
+        'systemTrusted': true,
+        'nodeBundleTrusted': false,
+        'runtimeEnvReady': false,
+        'missingEnvVars': ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'],
+        'runtimeTrustIssue':
+            'Proxy CA missing from Node.js/Electron trust bundle and env vars not configured (NODE_EXTRA_CA_CERTS, SSL_CERT_FILE)',
+        'issuer': 'O=Acme Corp, CN=Acme Proxy CA',
+      });
+      expect(res.intercepted, isFalse);
+      expect(res.bumpDetected, isTrue);
+      expect(res.systemTrusted, isTrue);
+      expect(res.nodeBundleTrusted, isFalse);
+      expect(res.runtimeEnvReady, isFalse);
+      expect(res.missingEnvVars, equals(['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE']));
+      expect(res.needsRuntimeRepair, isTrue);
+
+      final untrusted = CertCheckResult.fromJson({
+        'intercepted': true,
+        'bumpDetected': true,
+      });
+      expect(untrusted.systemTrusted, isFalse);
+      expect(untrusted.needsRuntimeRepair, isFalse);
+    });
+
+    test('buildWindowsSetEnvScript and buildWindowsGetEnvScript batch cleanly', () {
+      final setScript = buildWindowsSetEnvScript({
+        'NODE_EXTRA_CA_CERTS': r"C:\Users\Alice's\lux\proxy_ca_bundle.pem",
+        'HTTP_PROXY': null,
+      });
+      expect(setScript, contains("\$ErrorActionPreference = 'Stop';"));
+      expect(
+        setScript,
+        contains(r"'NODE_EXTRA_CA_CERTS','C:\Users\Alice''s\lux\proxy_ca_bundle.pem'"),
+      );
+      expect(setScript, contains("'HTTP_PROXY',\$null"));
+
+      final getScript = buildWindowsGetEnvScript(requiredCaEnvKeys);
+      for (final k in requiredCaEnvKeys) {
+        expect(getScript, contains("'$k'"));
+      }
+      expect(getScript, contains('"User"'));
+      expect(getScript, contains('"Machine"'));
     });
   });
 }

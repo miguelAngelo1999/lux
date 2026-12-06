@@ -1406,6 +1406,11 @@ class CertPromptRequest {
 class CertCheckResult {
   final bool intercepted;
   final bool bumpDetected;
+  final bool systemTrusted;
+  final bool nodeBundleTrusted;
+  final bool runtimeEnvReady;
+  final List<String> missingEnvVars;
+  final String runtimeTrustIssue;
   final String issuer;
   final String subject;
   final String notBefore;
@@ -1417,6 +1422,11 @@ class CertCheckResult {
   const CertCheckResult({
     this.intercepted = false,
     this.bumpDetected = false,
+    this.systemTrusted = true,
+    this.nodeBundleTrusted = true,
+    this.runtimeEnvReady = true,
+    this.missingEnvVars = const [],
+    this.runtimeTrustIssue = '',
     this.issuer = '',
     this.subject = '',
     this.notBefore = '',
@@ -1428,17 +1438,29 @@ class CertCheckResult {
 
   bool get hasBumpCert => intercepted || bumpDetected;
 
-  factory CertCheckResult.fromJson(Map<String, dynamic> json) => CertCheckResult(
-        intercepted: json['intercepted'] as bool? ?? false,
-        bumpDetected: json['bumpDetected'] as bool? ?? false,
-        issuer: json['issuer'] as String? ?? '',
-        subject: json['subject'] as String? ?? '',
-        notBefore: json['notBefore'] as String? ?? '',
-        notAfter: json['notAfter'] as String? ?? '',
-        sha256: json['sha256'] as String? ?? '',
-        pem: json['pem'] as String? ?? '',
-        error: json['error'] as String? ?? '',
-      );
+  bool get needsRuntimeRepair =>
+      bumpDetected && !intercepted && (!nodeBundleTrusted || !runtimeEnvReady);
+
+  factory CertCheckResult.fromJson(Map<String, dynamic> json) {
+    final intercepted = json['intercepted'] as bool? ?? false;
+    final rawMissing = json['missingEnvVars'] as List? ?? const [];
+    return CertCheckResult(
+      intercepted: intercepted,
+      bumpDetected: json['bumpDetected'] as bool? ?? false,
+      systemTrusted: json['systemTrusted'] as bool? ?? !intercepted,
+      nodeBundleTrusted: json['nodeBundleTrusted'] as bool? ?? true,
+      runtimeEnvReady: json['runtimeEnvReady'] as bool? ?? true,
+      missingEnvVars: rawMissing.map((e) => e.toString()).toList(),
+      runtimeTrustIssue: json['runtimeTrustIssue'] as String? ?? '',
+      issuer: json['issuer'] as String? ?? '',
+      subject: json['subject'] as String? ?? '',
+      notBefore: json['notBefore'] as String? ?? '',
+      notAfter: json['notAfter'] as String? ?? '',
+      sha256: json['sha256'] as String? ?? '',
+      pem: json['pem'] as String? ?? '',
+      error: json['error'] as String? ?? '',
+    );
+  }
 }
 
 /// Snapshot of Lux's opt-in local HTTPS Inspection (MITM) engine from GET /mitm/status.

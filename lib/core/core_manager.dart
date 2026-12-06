@@ -870,20 +870,10 @@ class CoreManager {
           // (e.g. Wintun -> System Proxy auto-fallback on Windows 7) surface
           // immediately in the UI.
           await refreshOsCompat();
-          // The core rebuilds the bundle inside /manager/start. Node/Electron
-          // apps read it only at launch, so if it changed, tell the user to
-          // restart the ones already open.
-          unawaited(_notifyIfCaBundleChanged(caBefore));
-          // Set HTTP_PROXY/HTTPS_PROXY + NODE_EXTRA_CA_CERTS so Node/Electron
-          // tools (Antigravity, VS Code, npm, …) route through lux. Done here —
-          // the single funnel every start path goes through (toggle, tray,
-          // auto-connect, watchdog, wake) — so it can never be missed. Fire and
-          // forget: a slow launchctl/powershell call must not delay start.
-          unawaited(applyProxyEnv());
-          // Offer to trust the proxy's bump CA if the system does not trust it
-          // yet. Silent when already trusted, when the proxy needs a login we
-          // do not have, or when the user already skipped it this session.
-          unawaited(checkCertTrustOnConnect());
+          // Apply proxy + CA bundle env vars, check whether proxy_ca_bundle.pem
+          // changed, and verify both system-wide + Node.js/Electron CA trust in
+          // strict sequence without delaying start() return.
+          unawaited(_postStartEnvAndCertChecks(caBefore));
           telem.telemetryOp('connect', 'tunnel started');
           // Flush any crash/error telemetry buffered while core was offline.
           unawaited(telem.flushTelemetry());
@@ -918,6 +908,45 @@ class CoreManager {
     } finally {
       _isStartingCore = false;
     }
+  }
+
+  /// Triggers `lux_core` to rebuild `proxy_ca_bundle.pem` and configure CA env
+  /// vars. Ignores 404 when paired with older cores.
+  Future<void> syncCaEnvInCore() async {
+    try {
+      await dio.post(
+        '$baseHttpUrl/proxies/sync-ca-env',
+        options: Options(receiveTimeout: const Duration(seconds: 15)),
+      );
+    } catch (_) {}
+  }
+
+  /// Ensures `proxy_ca_bundle.pem` and interactive user-session env vars
+  /// (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+  /// `CURL_CA_BUNDLE`, etc.) are configured and verified.
+  Future<bool> ensureRuntimeCaTrust({bool includeProxyEnv = false}) async {
+    await syncCaEnvInCore();
+    if (includeProxyEnv) {
+      await applyProxyEnv();
+    } else {
+      await applyCaEnv();
+    }
+    final st = await verifyCaEnvInUserSession();
+    appLog(
+      'CERT',
+      'runtime CA check: bundleExists=${st.bundleExists} envReady=${st.envReady} missing=${st.missingVars.join(",")}',
+    );
+    return st.bundleExists && st.envReady;
+  }
+
+  Future<void> _postStartEnvAndCertChecks(String? caBefore) async {
+    try {
+      await applyProxyEnv();
+    } catch (e) {
+      appLog('CORE', 'applyProxyEnv failed on connect: $e');
+    }
+    await _notifyIfCaBundleChanged(caBefore);
+    await checkCertTrustOnConnect();
   }
 
   Future<void> _notifyIfCaBundleChanged(String? before) async {
@@ -973,16 +1002,47 @@ class CoreManager {
         username: username,
         password: password,
       );
-      // intercepted == true means the leaf did NOT verify against the system
-      // roots, i.e. not trusted yet. Trusted or no bump => nothing to ask.
-      if (!cert.intercepted || cert.pem.isEmpty) return;
+      if (!cert.intercepted) {
+        if (cert.bumpDetected) {
+          final userEnv = await verifyCaEnvInUserSession();
+          if (cert.needsRuntimeRepair || !userEnv.bundleExists || !userEnv.envReady) {
+            appLog(
+              'CERT',
+              'proxy ${item.name} bumped CA trusted by OS but Node/Electron runtime trust needs repair '
+              '(bundleTrusted=${cert.nodeBundleTrusted}, coreEnvReady=${cert.runtimeEnvReady}, '
+              'userEnvReady=${userEnv.envReady}, missing=${userEnv.missingVars.join(",")})',
+            );
+            final caBefore = await caBundleChecksum();
+            if (cert.pem.isNotEmpty) {
+              try {
+                await installCert(cert.pem);
+              } catch (_) {}
+            }
+            final repaired = await ensureRuntimeCaTrust(includeProxyEnv: true);
+            await _notifyIfCaBundleChanged(caBefore);
+            if (!repaired) {
+              appLog('CERT', 'runtime CA repair remained incomplete for ${item.name}');
+              await notifier.show(
+                'Proxy certificate is trusted by OS, but Node.js/Electron CA env vars '
+                'could not be verified. Open Proxies and click Test to repair.',
+              );
+            }
+          }
+        }
+        return;
+      }
 
-      // Pre-check: if already installed in system root store, do not show prompt / mark healthy
+      if (cert.pem.isEmpty) return;
+
+      // Pre-check: if already installed in system root store, sync core roots + runtime CA env
       if (await isCertInSystemStore(pem: cert.pem)) {
-        appLog('CERT', 'proxy ${item.name} CA already in system root store; syncing core roots');
+        appLog('CERT', 'proxy ${item.name} CA already in system root store; syncing core roots & runtime CA env');
+        final caBefore = await caBundleChecksum();
         try {
           await installCert(cert.pem);
         } catch (_) {}
+        await ensureRuntimeCaTrust(includeProxyEnv: true);
+        await _notifyIfCaBundleChanged(caBefore);
         return;
       }
 
@@ -1018,6 +1078,7 @@ class CoreManager {
     required String proxyHost,
     required String pem,
   }) async {
+    final caBefore = await caBundleChecksum();
     bool coreElevated = false;
     try {
       coreElevated = await isCoreAdmin();
@@ -1026,13 +1087,16 @@ class CoreManager {
     if (coreElevated) {
       try {
         await installCert(pem);
-        if (!Platform.isMacOS) return;
-        var verified = await isCertInSystemStore(pem: pem);
-        if (!verified) {
+        var verified = !Platform.isMacOS || await isCertInSystemStore(pem: pem);
+        if (Platform.isMacOS && !verified) {
           await clearMacOSUserCertOverrides(pem);
           verified = await isCertInSystemStore(pem: pem);
         }
-        if (verified) return;
+        if (verified) {
+          await ensureRuntimeCaTrust(includeProxyEnv: appState.isStarted);
+          unawaited(_notifyIfCaBundleChanged(caBefore));
+          return;
+        }
         appLog('CERT', 'elevated core installCert finished on macOS but SecTrust verification remained false; falling back to OS prompt');
       } catch (e) {
         appLog('CERT', 'elevated core installCert failed (${formatCoreError(e)}); falling back to OS prompt');
@@ -1041,13 +1105,15 @@ class CoreManager {
 
     await trustProxyCertificate(proxyHost: proxyHost, pem: pem);
 
-    // Sync lux_core's in-memory roots and proxy_ca_bundle.pem so URLTest and
-    // Node/Electron apps trust the newly installed CA immediately.
+    // Sync lux_core's in-memory roots, proxy_ca_bundle.pem, and user-session CA env vars
+    // so URLTest, Node/Electron apps, Python, and curl trust the newly installed CA immediately.
     try {
       await installCert(pem);
     } catch (e) {
       appLog('CERT', 'post-trust core root sync note: ${formatCoreError(e)}');
     }
+    await ensureRuntimeCaTrust(includeProxyEnv: appState.isStarted);
+    unawaited(_notifyIfCaBundleChanged(caBefore));
   }
 
   /// Installs the CA from [req] and re-checks trust.

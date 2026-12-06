@@ -24,6 +24,7 @@ import '../core/core_manager.dart';
 import '../error.dart';
 import '../util/app_log.dart';
 import '../util/cert_trust.dart';
+import '../util/proxy_env.dart';
 import '../util/utils.dart';
 
 class ProxiesPage extends StatefulWidget {
@@ -622,7 +623,9 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
       glyph = LuxGlyph.shieldAlert;
       showLiveDot = false;
       message = tl(context, 'Proxy certificate not trusted');
-      subtitle = null;
+      subtitle = selectedStatus.errorMessage.isNotEmpty
+          ? selectedStatus.errorMessage
+          : null;
       badge = null;
       actions = [
         _bannerActionButton(
@@ -1305,15 +1308,30 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
       }
 
       if (!result.intercepted) {
-        // No MITM — all good, nothing to show
+        if (result.bumpDetected) {
+          final userEnv = await verifyCaEnvInUserSession();
+          if (result.needsRuntimeRepair || !userEnv.bundleExists || !userEnv.envReady) {
+            if (result.pem.isNotEmpty) {
+              try {
+                await widget.coreManager.installCert(result.pem);
+              } catch (_) {}
+            }
+            await widget.coreManager.ensureRuntimeCaTrust(
+              includeProxyEnv: widget.coreManager.appState.isStarted,
+            );
+          }
+        }
         return;
       }
 
-      // Pre-check: if already installed in system root store, sync core roots and skip prompt
+      // Pre-check: if already installed in system root store, sync core roots + runtime CA env and skip prompt
       if (result.pem.isNotEmpty && await isCertInSystemStore(pem: result.pem)) {
         try {
           await widget.coreManager.installCert(result.pem);
         } catch (_) {}
+        await widget.coreManager.ensureRuntimeCaTrust(
+          includeProxyEnv: widget.coreManager.appState.isStarted,
+        );
         return;
       }
 

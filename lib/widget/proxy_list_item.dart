@@ -10,6 +10,7 @@ import '../const/const.dart';
 import '../core/core_config.dart';
 import '../core/core_manager.dart';
 import '../util/cert_trust.dart';
+import '../util/proxy_env.dart';
 import '../util/utils.dart';
 
 /// Result state of the per-proxy reachability test.
@@ -464,6 +465,18 @@ class _ProxyListItemState extends State<ProxyListItem> {
     }
     if (!mounted || server.isEmpty || port == 0) return;
 
+    final isRuntimeOnlyIssue = _errorMessage.contains('Node.js') ||
+        _errorMessage.contains('proxy_ca_bundle') ||
+        _errorMessage.contains('NODE_EXTRA_CA_CERTS') ||
+        _errorMessage.contains('SSL_CERT_FILE');
+    final dialogMsg = isRuntimeOnlyIssue
+        ? 'The proxy certificate is not trusted for all runtimes '
+            '(system store / Node.js / Electron apps).\n\n'
+            'Would you like to detect, install, and configure certificate trust now?'
+        : 'The proxy uses an SSL certificate not trusted by this system. '
+            'This usually means a corporate proxy is inspecting traffic.\n\n'
+            'Would you like to detect and install the certificate?';
+
     final shouldCheck = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -472,11 +485,9 @@ class _ProxyListItemState extends State<ProxyListItem> {
           SizedBox(width: 8),
           Flexible(child: TText('Certificate Error', style: TextStyle(fontSize: 15))),
         ]),
-        content: const TText(
-          'The proxy uses an SSL certificate not trusted by this system. '
-          'This usually means a corporate proxy is inspecting traffic.\n\n'
-          'Would you like to detect and install the certificate?',
-          style: TextStyle(fontSize: 13),
+        content: TText(
+          dialogMsg,
+          style: const TextStyle(fontSize: 13),
         ),
         actions: [
           TextButton(
@@ -513,6 +524,9 @@ class _ProxyListItemState extends State<ProxyListItem> {
           try {
             await widget.coreManager!.installCert(cert.pem);
           } catch (_) {}
+          await widget.coreManager!.ensureRuntimeCaTrust(
+            includeProxyEnv: widget.coreManager!.appState.isStarted,
+          );
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: TText('Certificate is already trusted. Proxy is ready.')),
@@ -521,6 +535,32 @@ class _ProxyListItemState extends State<ProxyListItem> {
           return;
         }
         await _installCert(cert);
+      } else if (!cert.intercepted && cert.error.isEmpty) {
+        final userEnv = await verifyCaEnvInUserSession();
+        if (cert.needsRuntimeRepair || !userEnv.bundleExists || !userEnv.envReady) {
+          if (cert.pem.isNotEmpty) {
+            try {
+              await widget.coreManager!.installCert(cert.pem);
+            } catch (_) {}
+          }
+          final ok = await widget.coreManager!.ensureRuntimeCaTrust(
+            includeProxyEnv: widget.coreManager!.appState.isStarted,
+          );
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: TText(ok
+                  ? 'System & Node.js/Electron certificate trust configured. Restart open Node/Electron apps if needed.'
+                  : 'Certificate bundle updated, but Node.js/Electron env vars could not be verified.'),
+            ),
+          );
+          _testDelay();
+          return;
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: TText('No intercepting certificate detected')),
+        );
       } else if (cert.error.isNotEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Cert check failed: ${cert.error}')),

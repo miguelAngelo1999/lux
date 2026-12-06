@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:lux/util/utils.dart';
 
 /// Sets/clears the proxy environment variables that Node.js / Electron tools
@@ -20,24 +21,29 @@ import 'package:lux/util/utils.dart';
 const _proxyUrl = 'http://127.0.0.1:1090';
 const _noProxy = 'localhost,127.0.0.1,::1,10.255.0.1,*.local';
 
-const _caEnvKeys = [
+const requiredCaEnvKeys = [
   'NODE_EXTRA_CA_CERTS',
   'SSL_CERT_FILE',
   'REQUESTS_CA_BUNDLE',
   'CURL_CA_BUNDLE',
 ];
 
-const _envKeys = [
+const allCaEnvKeys = [
+  ...requiredCaEnvKeys,
+  'DENO_CERT',
+  'AWS_CA_BUNDLE',
+];
+
+const _proxyRoutingEnvKeys = [
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'http_proxy',
   'https_proxy',
   'NO_PROXY',
   'no_proxy',
-  ..._caEnvKeys,
 ];
 
-/// Apply proxy env vars for the current platform. Safe to call repeatedly.
+/// Apply proxy routing + CA env vars for the current platform. Safe to call repeatedly.
 Future<void> applyProxyEnv() async {
   if (Platform.isMacOS) {
     await _applyMacOS();
@@ -46,7 +52,98 @@ Future<void> applyProxyEnv() async {
   }
 }
 
-/// Clear the proxy env vars for the current platform.
+/// Apply ONLY CA trust env vars (without proxy routing vars) so tools trust the
+/// CA bundle immediately after certificate installation, even before connecting.
+Future<void> applyCaEnv() async {
+  final ca = await _caBundlePath();
+  if (ca == null) return;
+  if (Platform.isMacOS) {
+    for (final key in allCaEnvKeys) {
+      await Process.run('launchctl', ['setenv', key, ca]);
+    }
+  } else if (Platform.isWindows) {
+    final vars = <String, String?>{for (final k in allCaEnvKeys) k: ca};
+    await _runWindowsEnvScript(buildWindowsSetEnvScript(vars));
+  }
+}
+
+/// Verifies whether `proxy_ca_bundle.pem` exists and all [requiredCaEnvKeys]
+/// in the interactive user session point to it.
+Future<({bool bundleExists, bool envReady, List<String> missingVars, String? bundlePath})>
+    verifyCaEnvInUserSession() async {
+  final ca = await _caBundlePath();
+  if (ca == null) {
+    return (
+      bundleExists: false,
+      envReady: false,
+      missingVars: List<String>.from(requiredCaEnvKeys),
+      bundlePath: null,
+    );
+  }
+  final expectedNorm = _normalizePath(ca);
+  final missing = <String>[];
+
+  if (Platform.isMacOS) {
+    for (final key in requiredCaEnvKeys) {
+      try {
+        final res = await Process.run('/bin/launchctl', ['getenv', key]);
+        final actual = (res.stdout as String? ?? '').trim();
+        if (res.exitCode != 0 || actual.isEmpty || _normalizePath(actual) != expectedNorm) {
+          missing.add(key);
+        }
+      } catch (_) {
+        missing.add(key);
+      }
+    }
+  } else if (Platform.isWindows) {
+    try {
+      final script = buildWindowsGetEnvScript(requiredCaEnvKeys);
+      final res = await Process.run('powershell.exe', [
+        '-noprofile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-command',
+        script,
+      ]);
+      final map = <String, String>{};
+      for (final rawLine in (res.stdout as String? ?? '').split('\n')) {
+        final line = rawLine.trimRight();
+        final idx = line.indexOf('=');
+        if (idx > 0) {
+          map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim();
+        }
+      }
+      for (final key in requiredCaEnvKeys) {
+        final actual = map[key] ?? '';
+        if (actual.isEmpty ||
+            _normalizePath(actual).toLowerCase() != expectedNorm.toLowerCase()) {
+          missing.add(key);
+        }
+      }
+    } catch (_) {
+      missing.addAll(requiredCaEnvKeys);
+    }
+  }
+
+  return (
+    bundleExists: true,
+    envReady: missing.isEmpty,
+    missingVars: missing,
+    bundlePath: ca,
+  );
+}
+
+String _normalizePath(String p) {
+  var s = p.trim();
+  while (s.length > 1 && (s.endsWith('/') || s.endsWith('\\'))) {
+    s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+
+/// Clear the proxy routing env vars for the current platform while preserving
+/// valid CA trust env vars when `proxy_ca_bundle.pem` exists.
 Future<void> clearProxyEnv() async {
   if (Platform.isMacOS) {
     await _clearMacOS();
@@ -73,7 +170,13 @@ Future<String?> _caBundlePath() async {
   final homeDir = await getHomeDir();
   final sep = Platform.isWindows ? '\\' : '/';
   final p = '$homeDir${sep}proxy_ca_bundle.pem';
-  return await File(p).exists() ? p : null;
+  final f = File(p);
+  try {
+    if (await f.exists() && await f.length() > 0) {
+      return p;
+    }
+  } catch (_) {}
+  return null;
 }
 
 // ── macOS: launchctl setenv (GUI-session scope) ──────────────────────────────
@@ -90,7 +193,7 @@ Future<void> _applyMacOS() async {
     // Point Node/Electron, OpenSSL/Go, Python requests, and curl at the
     // exported OS root bundle (system roots + user-trusted CAs + proxy/MITM CA).
     if (ca != null)
-      for (final key in _caEnvKeys) key: ca,
+      for (final key in allCaEnvKeys) key: ca,
   };
   for (final e in vars.entries) {
     await Process.run('launchctl', ['setenv', e.key, e.value]);
@@ -98,7 +201,14 @@ Future<void> _applyMacOS() async {
 }
 
 Future<void> _clearMacOS() async {
-  for (final k in [..._envKeys, 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS']) {
+  final ca = await _caBundlePath();
+  final keys = <String>[
+    ..._proxyRoutingEnvKeys,
+    'NODE_TLS_REJECT_UNAUTHORIZED',
+    'NODE_OPTIONS',
+    if (ca == null) ...allCaEnvKeys,
+  ];
+  for (final k in keys) {
     await Process.run('launchctl', ['unsetenv', k]);
   }
 }
@@ -135,10 +245,47 @@ void notifyWindowsWinInetProxyChanged() {
   } catch (_) {}
 }
 
+String _psQuote(String value) => "'${value.replaceAll("'", "''")}'";
+
+@visibleForTesting
+String buildWindowsSetEnvScript(Map<String, String?> vars) {
+  final buf = StringBuffer("\$ErrorActionPreference = 'Stop';\n");
+  for (final e in vars.entries) {
+    final valExpr = e.value == null ? r'$null' : _psQuote(e.value!);
+    buf.writeln('[Environment]::SetEnvironmentVariable(${_psQuote(e.key)},$valExpr,"User");');
+  }
+  return buf.toString();
+}
+
+@visibleForTesting
+String buildWindowsGetEnvScript(List<String> keys) {
+  final buf = StringBuffer("\$ErrorActionPreference = 'SilentlyContinue';\n");
+  for (final k in keys) {
+    final qk = _psQuote(k);
+    buf.writeln(
+      '\$v=[Environment]::GetEnvironmentVariable($qk,"User"); '
+      'if([string]::IsNullOrWhiteSpace(\$v)){ \$v=[Environment]::GetEnvironmentVariable($qk,"Machine") }; '
+      'Write-Output "$k=\$v";',
+    );
+  }
+  return buf.toString();
+}
+
+Future<void> _runWindowsEnvScript(String script) async {
+  await Process.run('powershell.exe', [
+    '-noprofile',
+    '-NonInteractive',
+    '-WindowStyle',
+    'Hidden',
+    '-command',
+    script,
+  ]);
+}
+
 Future<void> _applyWindows() async {
   notifyWindowsWinInetProxyChanged();
   final ca = await _caBundlePath();
-  final vars = <String, String>{
+  final vars = <String, String?>{
     'HTTP_PROXY': _proxyUrl,
     'HTTPS_PROXY': _proxyUrl,
     'http_proxy': _proxyUrl,
@@ -146,22 +293,20 @@ Future<void> _applyWindows() async {
     'NO_PROXY': _noProxy,
     'no_proxy': _noProxy,
     if (ca != null)
-      for (final key in _caEnvKeys) key: ca,
+      for (final key in allCaEnvKeys) key: ca,
   };
-  for (final e in vars.entries) {
-    await Process.run('powershell.exe', [
-      '-noprofile', '-NonInteractive', '-WindowStyle', 'Hidden', '-command',
-      '[Environment]::SetEnvironmentVariable("${e.key}","${e.value}","User")',
-    ]);
-  }
+  await _runWindowsEnvScript(buildWindowsSetEnvScript(vars));
 }
 
 Future<void> _clearWindows() async {
   notifyWindowsWinInetProxyChanged();
-  for (final k in [..._envKeys, 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS']) {
-    await Process.run('powershell.exe', [
-      '-noprofile', '-NonInteractive', '-WindowStyle', 'Hidden', '-command',
-      '[Environment]::SetEnvironmentVariable("$k",\$null,"User")',
-    ]);
-  }
+  final ca = await _caBundlePath();
+  final vars = <String, String?>{
+    for (final k in _proxyRoutingEnvKeys) k: null,
+    'NODE_TLS_REJECT_UNAUTHORIZED': null,
+    'NODE_OPTIONS': null,
+    if (ca == null)
+      for (final k in allCaEnvKeys) k: null,
+  };
+  await _runWindowsEnvScript(buildWindowsSetEnvScript(vars));
 }
