@@ -108,6 +108,10 @@ class CoreManager {
   /// widgets like AppBottomBar can refresh mode badges and reconnect sockets.
   final ValueNotifier<int> coreGeneration = ValueNotifier<int>(0);
 
+  /// Incremented whenever runtime CA trust (`proxy_ca_bundle.pem` + session env
+  /// vars) is verified ready so proxy cards can clear stale runtime CA badges.
+  final ValueNotifier<int> caTrustGeneration = ValueNotifier<int>(0);
+
   /// Latest app-identity / process-lookup / X-Lux-Token status returned by
   /// `GET /setting` (updated on every `getSetting()` call).
   ({bool enabled, bool findTcpProcess, bool luxTokenLoaded})?
@@ -937,7 +941,11 @@ class CoreManager {
       'CERT',
       'runtime CA check: bundleExists=${st.bundleExists} envReady=${st.envReady} missing=${st.missingVars.join(",")}',
     );
-    return st.bundleExists && st.envReady;
+    final ok = st.bundleExists && st.envReady;
+    if (ok) {
+      caTrustGeneration.value++;
+    }
+    return ok;
   }
 
   Future<void> _postStartEnvAndCertChecks(String? caBefore) async {
@@ -1594,6 +1602,7 @@ class CoreManager {
       await _stopAndExitRunningCore();
       await coreProcess?.run();
       await ping();
+      unawaited(applyCaEnv());
       await refreshOsCompat();
       coreGeneration.value++;
       onReady();
@@ -1630,6 +1639,7 @@ class CoreManager {
   Future<void> run() async {
     await coreProcess?.run();
     await ping();
+    unawaited(applyCaEnv());
     await refreshOsCompat();
     coreGeneration.value++;
     onReady();

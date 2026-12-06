@@ -131,9 +131,27 @@ class _ProxyListItemState extends State<ProxyListItem> {
         errorMessage: _errorMessage,
       );
 
+  bool get _isRuntimeOnlyCertIssue =>
+      _errorMessage.contains('Node.js') ||
+      _errorMessage.contains('proxy_ca_bundle') ||
+      _errorMessage.contains('NODE_EXTRA_CA_CERTS') ||
+      _errorMessage.contains('SSL_CERT_FILE');
+
+  void _onCaTrustChanged() {
+    if (!mounted) return;
+    if (_state == TestState.certError && _isRuntimeOnlyCertIssue) {
+      setState(() {
+        _state = TestState.untested;
+        _errorMessage = '';
+      });
+      widget.onTestStatusChanged?.call(_currentStatus);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.coreManager?.caTrustGeneration.addListener(_onCaTrustChanged);
     // All cards (including selected) start collapsed by default.
     _credentialsExpanded = false;
     _syncInitialCredentials();
@@ -146,6 +164,10 @@ class _ProxyListItemState extends State<ProxyListItem> {
   @override
   void didUpdateWidget(covariant ProxyListItem oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.coreManager != widget.coreManager) {
+      oldWidget.coreManager?.caTrustGeneration.removeListener(_onCaTrustChanged);
+      widget.coreManager?.caTrustGeneration.addListener(_onCaTrustChanged);
+    }
     if (oldWidget.item.id != widget.item.id) {
       _usernameDirty = false;
       _passwordDirty = false;
@@ -194,6 +216,7 @@ class _ProxyListItemState extends State<ProxyListItem> {
 
   @override
   void dispose() {
+    widget.coreManager?.caTrustGeneration.removeListener(_onCaTrustChanged);
     if (widget.selected) {
       widget.selectedController?.detach();
     }
@@ -465,10 +488,7 @@ class _ProxyListItemState extends State<ProxyListItem> {
     }
     if (!mounted || server.isEmpty || port == 0) return;
 
-    final isRuntimeOnlyIssue = _errorMessage.contains('Node.js') ||
-        _errorMessage.contains('proxy_ca_bundle') ||
-        _errorMessage.contains('NODE_EXTRA_CA_CERTS') ||
-        _errorMessage.contains('SSL_CERT_FILE');
+    final isRuntimeOnlyIssue = _isRuntimeOnlyCertIssue;
     final dialogMsg = isRuntimeOnlyIssue
         ? 'The proxy certificate is not trusted for all runtimes '
             '(system store / Node.js / Electron apps).\n\n'

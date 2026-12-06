@@ -60,9 +60,9 @@ Future<void> applyCaEnv() async {
   final ca = await _caBundlePath();
   if (ca == null) return;
   if (Platform.isMacOS) {
-    for (final key in allCaEnvKeys) {
-      await Process.run('launchctl', ['setenv', key, ca]);
-    }
+    await Future.wait([
+      for (final key in allCaEnvKeys) Process.run('launchctl', ['setenv', key, ca]),
+    ]);
   } else if (Platform.isWindows) {
     final vars = <String, String?>{for (final k in allCaEnvKeys) k: ca};
     await _runWindowsEnvScript(buildWindowsSetEnvScript(vars));
@@ -86,16 +86,21 @@ Future<({bool bundleExists, bool envReady, List<String> missingVars, String? bun
   final missing = <String>[];
 
   if (Platform.isMacOS) {
-    for (final key in requiredCaEnvKeys) {
-      try {
-        final res = await Process.run('/bin/launchctl', ['getenv', key]);
-        final actual = (res.stdout as String? ?? '').trim();
-        if (res.exitCode != 0 || actual.isEmpty || _normalizePath(actual) != expectedNorm) {
-          missing.add(key);
-        }
-      } catch (_) {
-        missing.add(key);
-      }
+    final checks = await Future.wait([
+      for (final key in requiredCaEnvKeys)
+        Process.run('/bin/launchctl', ['getenv', key]).then(
+          (res) {
+            final actual = (res.stdout as String? ?? '').trim();
+            final ok = res.exitCode == 0 &&
+                actual.isNotEmpty &&
+                _normalizePath(actual) == expectedNorm;
+            return (key: key, ok: ok);
+          },
+          onError: (_) => (key: key, ok: false),
+        ),
+    ]);
+    for (final c in checks) {
+      if (!c.ok) missing.add(c.key);
     }
   } else if (Platform.isWindows) {
     try {
@@ -197,9 +202,10 @@ Future<void> _applyMacOS() async {
     if (ca != null)
       for (final key in allCaEnvKeys) key: ca,
   };
-  for (final e in vars.entries) {
-    await Process.run('launchctl', ['setenv', e.key, e.value]);
-  }
+  await Future.wait([
+    for (final e in vars.entries)
+      Process.run('launchctl', ['setenv', e.key, e.value]),
+  ]);
 }
 
 Future<void> _clearMacOS() async {
@@ -210,9 +216,9 @@ Future<void> _clearMacOS() async {
     'NODE_OPTIONS',
     if (ca == null) ...allCaEnvKeys,
   ];
-  for (final k in keys) {
-    await Process.run('launchctl', ['unsetenv', k]);
-  }
+  await Future.wait([
+    for (final k in keys) Process.run('launchctl', ['unsetenv', k]),
+  ]);
 }
 
 // ── Windows: persistent User-scope environment variables & WinINET refresh ───
