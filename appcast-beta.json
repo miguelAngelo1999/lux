@@ -1,17 +1,17 @@
 {
-  "version": "1.50.159",
+  "version": "1.50.160",
   "channel": "beta",
-  "notes": "feat(recovery): add cross-platform Settings Recovery tools and offline proxy reset",
+  "notes": "feat(ui): add hardware-adaptive visual polish, Cmd+K palette, wheel scroll, and 2.0 release support",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "230b29c2fe2ce09ba44770583000cdfd854d079e278409912bc9ce55986cf064",
-    "size": 46550224,
-    "version": "1.50.159"
+    "sha256": "7dc043d6a0fa3fc62583e26f02cd7873a408bfbf925dd42df1138e77612f26f1",
+    "size": 46620353,
+    "version": "1.50.160"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "eef822616e2b1bb3f68ff456a00f8affe9da80fd7cc2b80d36f64770d26cd4c9",
-    "size": 26289666,
-    "version": "1.50.159"
+    "sha256": "f5cb644d39fdd7116eadb703ecbe79a4cb41c21c6bb74e4618492abbb422d4c1",
+    "size": 26335282,
+    "version": "1.50.160"
   }
 }
