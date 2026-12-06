@@ -1,17 +1,17 @@
 {
-  "version": "1.50.157",
+  "version": "1.50.158",
   "channel": "beta",
-  "notes": "fix(cert): verify macOS SecTrust SSL trust and harden bundle install in Flutter UI",
+  "notes": "fix(cert): verify and auto-repair Node.js/Electron CA bundle and session env vars",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "39ccaa235e4cfcd9e2d5657b2cdb47ec15309851fd400ab1d91c4f7e3bfe0e30",
-    "size": 46642220,
-    "version": "1.50.157"
+    "sha256": "7c84bcb1e364f961713b34d5582a1ae33bb154d6dff8ab07991acda7697a11cc",
+    "size": 46670973,
+    "version": "1.50.158"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "c90f1a521a192892bae8f15cdebc2bdc4979d405d3a98d6f4fa227e1a880c9d4",
-    "size": 26227863,
-    "version": "1.50.157"
+    "sha256": "37e055dba8155083eda231c24570bc09a4a124ea96a40634120b9f10b1783a29",
+    "size": 26244859,
+    "version": "1.50.158"
   }
 }
