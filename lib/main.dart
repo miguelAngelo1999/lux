@@ -125,12 +125,19 @@ void main(List<String> args) async {
     final clientMode = await readClientMode();
     final defaultLocaleValue = await getLocale();
     final advancedMode = await readAdvancedMode();
+    final visualEffectsMode = await readVisualEffectsMode();
 
     ErrorWidget.builder = (FlutterErrorDetails details) {
       return ReleaseModeErrorWidget(details: details);
     };
 
-    runApp(App(theme, defaultLocaleValue, clientMode, advancedMode: advancedMode));
+    runApp(App(
+      theme,
+      defaultLocaleValue,
+      clientMode,
+      advancedMode: advancedMode,
+      visualEffectsMode: visualEffectsMode,
+    ));
   } catch (e) {
     await notifier.show("$e");
     exitApp();

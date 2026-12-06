@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:lux/model/app.dart';
+import 'package:lux/util/visual_performance.dart';
+import 'package:provider/provider.dart';
 
 /// Scroll-aware edge feathering using a GPU `ShaderMask` (`BlendMode.dstIn`).
 ///
@@ -29,6 +32,7 @@ class LuxScrollEdgeFade extends StatefulWidget {
 }
 
 class _LuxScrollEdgeFadeState extends State<LuxScrollEdgeFade> {
+  final GlobalKey _childKey = GlobalKey();
   double _startStrength = 0.0;
   double _endStrength = 0.0;
 
@@ -64,6 +68,16 @@ class _LuxScrollEdgeFadeState extends State<LuxScrollEdgeFade> {
 
   @override
   Widget build(BuildContext context) {
+    final keyedChild = KeyedSubtree(key: _childKey, child: widget.child);
+    VisualEffectsTier visualTier = VisualEffectsTier.full;
+    try {
+      visualTier =
+          context.select<AppStateModel, VisualEffectsTier>((m) => m.visualTier);
+    } catch (_) {}
+    if (!visualTier.enableScrollEdgeFade) {
+      return keyedChild;
+    }
+
     final startPx = widget.startFade * _startStrength;
     final endPx = widget.endFade * _endStrength;
     final active = startPx > 0.5 || endPx > 0.5;
@@ -117,9 +131,9 @@ class _LuxScrollEdgeFadeState extends State<LuxScrollEdgeFade> {
                 stops: stops,
               ).createShader(bounds);
             },
-            child: widget.child,
+            child: keyedChild,
           )
-        : widget.child;
+        : keyedChild;
 
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {

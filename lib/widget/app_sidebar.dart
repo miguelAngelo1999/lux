@@ -11,6 +11,7 @@ import 'package:lux/theme.dart';
 import 'package:lux/tr.dart';
 import 'package:lux/util/notifier.dart';
 import 'package:lux/util/t_text.dart';
+import 'package:lux/util/visual_performance.dart';
 import 'package:lux/util/updater.dart'
     show
         UpdateInfo,
@@ -24,6 +25,8 @@ import 'package:lux/util/window_surface.dart';
 import 'package:lux/widget/app_bottom_bar.dart' show TrafficState, getModeLabel;
 import 'package:lux/widget/lux_icons.dart';
 import 'package:lux/widget/mac_notification_prompt.dart';
+import 'package:lux/widget/status_pulse_dot.dart';
+import 'package:lux/widget/traffic_sparkline.dart';
 import 'package:provider/provider.dart';
 import 'package:version/version.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -46,6 +49,7 @@ class AppSidebar extends StatefulWidget {
   final CoreManager coreManager;
   final bool compact;
   final GlobalKey<ScaffoldMessengerState>? messengerKey;
+  final VoidCallback? onOpenCommandPalette;
 
   const AppSidebar({
     super.key,
@@ -55,6 +59,7 @@ class AppSidebar extends StatefulWidget {
     required this.coreManager,
     this.compact = false,
     this.messengerKey,
+    this.onOpenCommandPalette,
   });
 
   @override
@@ -67,6 +72,9 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   bool _sensitiveInfo = false;
   bool _savingSetting = false;
   TrafficState? _trafficData;
+  final List<double> _downHistory = [];
+  final List<double> _upHistory = [];
+  static const int _maxTrafficSamples = 28;
   WebSocketChannel? _trafficChannel;
   StreamSubscription? _trafficSub;
   bool _isWindowHidden = false;
@@ -144,7 +152,30 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
           if (_isWindowHidden || !mounted) return;
           try {
             final value = TrafficData.fromJson(json.decode(message));
-            setState(() => _trafficData = TrafficState(rawData: value));
+            final visualTier =
+                Provider.of<AppStateModel>(context, listen: false).visualTier;
+            setState(() {
+              _trafficData = TrafficState(rawData: value);
+              if (visualTier.enableSparkline) {
+                final downBps =
+                    (value.speed.proxy.download + value.speed.direct.download)
+                        .toDouble();
+                final upBps =
+                    (value.speed.proxy.upload + value.speed.direct.upload)
+                        .toDouble();
+                _downHistory.add(downBps);
+                _upHistory.add(upBps);
+                if (_downHistory.length > _maxTrafficSamples) {
+                  _downHistory.removeAt(0);
+                }
+                if (_upHistory.length > _maxTrafficSamples) {
+                  _upHistory.removeAt(0);
+                }
+              } else if (_downHistory.isNotEmpty || _upHistory.isNotEmpty) {
+                _downHistory.clear();
+                _upHistory.clear();
+              }
+            });
           } catch (_) {}
         },
         onError: (_) {
@@ -332,7 +363,11 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
 
   @override
   void onWindowFocus() {
-    _isWindowHidden = false;
+    if (_isWindowHidden && mounted) {
+      setState(() => _isWindowHidden = false);
+    } else {
+      _isWindowHidden = false;
+    }
     _refreshSettingsAndVersion();
     unawaited(notifier.refreshMacOSNotificationStatus());
     if (_trafficChannel == null) {
@@ -341,8 +376,33 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   }
 
   @override
+  void onWindowMinimize() {
+    if (!_isWindowHidden && mounted) {
+      setState(() => _isWindowHidden = true);
+    } else {
+      _isWindowHidden = true;
+    }
+  }
+
+  @override
+  void onWindowRestore() {
+    if (_isWindowHidden && mounted) {
+      setState(() => _isWindowHidden = false);
+    } else {
+      _isWindowHidden = false;
+    }
+    if (_trafficChannel == null) {
+      _connectTrafficChannel();
+    }
+  }
+
+  @override
   void onWindowClose() {
-    _isWindowHidden = true;
+    if (!_isWindowHidden && mounted) {
+      setState(() => _isWindowHidden = true);
+    } else {
+      _isWindowHidden = true;
+    }
   }
 
   @override
@@ -422,8 +482,10 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   Widget _buildModePill(
     BuildContext context,
     LuxTokens tokens,
+    VisualEffectsTier visualTier,
     bool advancedMode,
   ) {
+
     Widget seg({
       required Key key,
       required String label,
@@ -438,7 +500,7 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
             borderRadius: BorderRadius.circular(6),
             onTap: onTap,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
+              duration: visualTier.microAnimationDuration,
               height: 23,
               alignment: Alignment.center,
               decoration: BoxDecoration(
@@ -508,51 +570,103 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
         context.select<AppStateModel, bool>((m) => m.isStarted);
     final advancedMode =
         context.select<AppStateModel, bool>((m) => m.advancedMode);
+    final visualTier =
+        context.select<AppStateModel, VisualEffectsTier>((m) => m.visualTier);
     final isLiquidGlass = tier == WindowSurfaceTier.liquidGlass;
     final sidebarWidth = widget.compact
         ? 156.0
         : (isLiquidGlass ? 180.0 : 176.0);
     _syncNativeWidth(sidebarWidth);
 
-    final innerContent = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
+    final innerContent = LayoutBuilder(
+      builder: (context, constraints) {
+        final showSparkline = visualTier.enableSparkline &&
+            !widget.compact &&
+            constraints.maxHeight >= 520;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
         // Top drag handle + authentic Lux logo (clear breathing room below
         // unified macOS traffic lights positioned at y=19..33).
-        DragToMoveArea(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              13,
-              Platform.isMacOS ? (isLiquidGlass ? 40 : 46) : 16,
-              13,
-              12,
-            ),
-            child: Row(
-              children: [
-                const LuxLogoMark(size: 19),
-                const SizedBox(width: 8),
-                Text(
-                  'Lux',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: -0.2,
-                    color: tokens.textPrimary,
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            13,
+            Platform.isMacOS ? (isLiquidGlass ? 40 : 46) : 16,
+            13,
+            12,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: DragToMoveArea(
+                  child: Row(
+                    children: [
+                      const LuxLogoMark(size: 19),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Lux',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w500,
+                            letterSpacing: -0.2,
+                            color: tokens.textPrimary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
+              ),
+              if (!widget.compact && widget.onOpenCommandPalette != null)
+                Tooltip(
+                  message: Platform.isMacOS
+                      ? '${tl(context, 'Quick Actions')} (⌘K)'
+                      : '${tl(context, 'Quick Actions')} (Ctrl+K)',
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      key: const Key('sidebar-command-palette-trigger'),
+                      borderRadius: BorderRadius.circular(5),
+                      onTap: widget.onOpenCommandPalette,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5.5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.subtlePillBg,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: tokens.hairline,
+                            width: 0.75,
+                          ),
+                        ),
+                        child: Text(
+                          Platform.isMacOS ? '⌘K' : '^K',
+                          style: luxMonoStyle(
+                            fontSize: 9.5,
+                            color: tokens.textMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
         // Navigation items
         Expanded(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (var i = 0; i < widget.tabs.length; i++)
-                  _buildNavItem(context, tokens, i, widget.tabs[i]),
+                  _buildNavItem(context, tokens, visualTier, i, widget.tabs[i]),
               ],
             ),
           ),
@@ -572,12 +686,18 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
         // Simple / Advanced interface mode switcher
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 2),
-          child: _buildModePill(context, tokens, advancedMode),
+          child: _buildModePill(context, tokens, visualTier, advancedMode),
         ),
         // Bottom live interactive telemetry & mode capsule
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-          child: _buildTelemetryCapsule(context, tokens, isStarted),
+          child: _buildTelemetryCapsule(
+            context,
+            tokens,
+            visualTier,
+            isStarted,
+            showSparkline: showSparkline,
+          ),
         ),
         // 1-click footer utility bar: Check for Updates + Theme + Privacy eye
         Padding(
@@ -585,6 +705,8 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
           child: _buildFooterUtilities(context, tokens),
         ),
       ],
+        );
+      },
     );
 
     if (isLiquidGlass) {
@@ -621,6 +743,7 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   Widget _buildNavItem(
     BuildContext context,
     LuxTokens tokens,
+    VisualEffectsTier visualTier,
     int index,
     AppSidebarTab tab,
   ) {
@@ -657,7 +780,7 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
               highlightColor: tokens.subtlePillBg,
               onTap: () => widget.onSelected(index),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 120),
+                duration: visualTier.microAnimationDuration,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                 decoration: BoxDecoration(
@@ -717,8 +840,10 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   Widget _buildTelemetryCapsule(
     BuildContext context,
     LuxTokens tokens,
-    bool isStarted,
-  ) {
+    VisualEffectsTier visualTier,
+    bool isStarted, {
+    required bool showSparkline,
+  }) {
     final modeLabel = getModeLabel(_proxyMode);
     final up =
         _trafficData?.upload != null ? '${_trafficData!.upload}/s' : '0 B/s';
@@ -802,23 +927,16 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Row(
                   children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: isStarted ? tokens.emerald : tokens.textMuted,
-                        boxShadow: isStarted
-                            ? [
-                                BoxShadow(
-                                  color: tokens.emerald.withValues(alpha: 0.45),
-                                  blurRadius: 5,
-                                ),
-                              ]
-                            : null,
-                      ),
+                    LuxStatusPulseDot(
+                      key: const Key('sidebar-status-dot'),
+                      active: isStarted,
+                      animate:
+                          visualTier.enableStatusPulse && !_isWindowHidden,
+                      showGlow: visualTier.enableGlowShadows,
+                      activeColor: tokens.emerald,
+                      inactiveColor: tokens.textMuted,
                     ),
-                    const SizedBox(width: 7),
+                    const SizedBox(width: 5),
                     Expanded(
                       child: Text(
                         modeLabel,
@@ -893,9 +1011,21 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
               ],
             ),
           ),
-          const SizedBox(height: 5),
-          Container(height: 0.75, color: tokens.hairline),
-          const SizedBox(height: 4),
+          if (showSparkline) ...[
+            const SizedBox(height: 5),
+            LuxTrafficSparkline(
+              key: const Key('sidebar-traffic-sparkline'),
+              downSamples: List<double>.of(_downHistory),
+              upSamples: List<double>.of(_upHistory),
+              showGradient: visualTier.enableSparklineGradient,
+              height: 18,
+            ),
+            const SizedBox(height: 4),
+          ] else ...[
+            const SizedBox(height: 5),
+            Container(height: 0.75, color: tokens.hairline),
+            const SizedBox(height: 4),
+          ],
           Tooltip(
             message: _trafficData?.totalMsg ?? tr().bottomBarTip,
             child: Text(

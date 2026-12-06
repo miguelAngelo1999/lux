@@ -1073,7 +1073,7 @@ echo "    push when ready: git push origin rebuild/clean-base"
 echo "==> Updating download page..."
 PAGE="$REPO/scripts/release-page/index.html"
 # Update version number in the page
-sed -i '' "s/v1\.[0-9]*\.[0-9]*/v${VERSION}/g" "$PAGE"
+sed -i '' -E "s/v[0-9]+\.[0-9]+\.[0-9]+/v${VERSION}/g" "$PAGE"
 
 # Publish to here.now if credentials exist
 if [ -f "$HOME/.herenow/credentials" ]; then

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:lux/util/visual_performance.dart';
 import 'package:lux/util/window_surface.dart';
 
 /// Host OS capabilities and automatic legacy compatibility adaptations reported
@@ -202,8 +203,13 @@ class AppStateModel extends ChangeNotifier {
   OsCompatInfo? _osCompat;
   OsCompatInfo? get osCompat => _osCompat;
   void updateOsCompat(OsCompatInfo? value) {
-    if (_osCompat == value) return;
+    final nextProfile = _hardwareProfile.copyWith(
+      isLegacyOs: value?.isLegacy ?? false,
+      disableWindowBlur: value?.disableWindowBlur ?? false,
+    );
+    if (_osCompat == value && nextProfile == _hardwareProfile) return;
     _osCompat = value;
+    _hardwareProfile = nextProfile;
     notifyListeners();
   }
 
@@ -228,8 +234,48 @@ class AppStateModel extends ChangeNotifier {
   bool _advancedMode;
   bool get advancedMode => _advancedMode;
 
-  AppStateModel(this._theme, this._locale, {bool advancedMode = true})
-      : _advancedMode = advancedMode;
+  VisualEffectsMode _visualEffectsMode;
+  VisualEffectsMode get visualEffectsMode => _visualEffectsMode;
+
+  HardwareVisualProfile _hardwareProfile =
+      const HardwareVisualProfile(cpuCores: 4);
+  HardwareVisualProfile get hardwareProfile => _hardwareProfile;
+
+  VisualEffectsTier get visualTier => resolveVisualEffectsTier(
+        mode: _visualEffectsMode,
+        hardware: _hardwareProfile,
+      );
+
+  AppStateModel(
+    this._theme,
+    this._locale, {
+    bool advancedMode = true,
+    VisualEffectsMode visualEffectsMode = VisualEffectsMode.auto,
+  })  : _advancedMode = advancedMode,
+        _visualEffectsMode = visualEffectsMode;
+
+  void updateVisualEffectsMode(VisualEffectsMode mode) {
+    if (mode == _visualEffectsMode) return;
+    _visualEffectsMode = mode;
+    notifyListeners();
+  }
+
+  void updateHardwareProfile(HardwareVisualProfile profile) {
+    final merged = profile.copyWith(
+      isLegacyOs: profile.isLegacyOs || (_osCompat?.isLegacy ?? false),
+      disableWindowBlur:
+          profile.disableWindowBlur || (_osCompat?.disableWindowBlur ?? false),
+    );
+    if (merged == _hardwareProfile) return;
+    _hardwareProfile = merged;
+    notifyListeners();
+  }
+
+  void updateReduceMotion(bool reduceMotion) {
+    if (_hardwareProfile.reduceMotion == reduceMotion) return;
+    _hardwareProfile = _hardwareProfile.copyWith(reduceMotion: reduceMotion);
+    notifyListeners();
+  }
 
   void updateAdvancedMode(bool value) {
     if (_advancedMode == value) return;

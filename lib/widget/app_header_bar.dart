@@ -14,6 +14,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/app_log.dart';
+import 'package:lux/util/visual_performance.dart';
 
 import '../core/core_config.dart';
 import '../core/core_manager.dart';
@@ -328,6 +329,9 @@ class _State extends State<AppHeaderBar> with WindowListener {
         context.select<AppStateModel, bool>((model) => model.isStarted);
     final advancedMode =
         context.select<AppStateModel, bool>((model) => model.advancedMode);
+    final visualTier = context.select<AppStateModel, VisualEffectsTier>(
+      (model) => model.visualTier,
+    );
     final switchValue =
         isLoadingSwitch ? isStarted : (isStarted || appStarted) && appStarted;
     final isSwitchDisabled = isLoadingSwitch || widget.curProxyInfo.isEmpty;
@@ -422,7 +426,7 @@ class _State extends State<AppHeaderBar> with WindowListener {
                 ),
                 const SizedBox(width: 8),
               ],
-              _buildMasterToggle(tokens, switchValue, isSwitchDisabled),
+              _buildMasterToggle(tokens, visualTier, switchValue, isSwitchDisabled),
               if (Platform.isWindows) ...[
                 const SizedBox(width: 6),
                 ..._windowsCaptionButtons(),
@@ -436,9 +440,31 @@ class _State extends State<AppHeaderBar> with WindowListener {
 
   Widget _buildMasterToggle(
     LuxTokens tokens,
+    VisualEffectsTier visualTier,
     bool switchValue,
     bool disabled,
   ) {
+    final animDuration = visualTier.microAnimationDuration;
+    final List<BoxShadow>? toggleGlow;
+    if (switchValue && visualTier.enableGlowShadows) {
+      toggleGlow = visualTier == VisualEffectsTier.full
+          ? [
+              BoxShadow(
+                color: tokens.emerald.withValues(alpha: 0.34),
+                blurRadius: 10,
+                spreadRadius: 0.5,
+              ),
+            ]
+          : [
+              BoxShadow(
+                color: tokens.emerald.withValues(alpha: 0.22),
+                blurRadius: 5,
+              ),
+            ];
+    } else {
+      toggleGlow = null;
+    }
+
     return SizedBox(
       width: 40,
       height: 24,
@@ -453,7 +479,7 @@ class _State extends State<AppHeaderBar> with WindowListener {
               key: const Key('header-master-toggle'),
               onTap: disabled ? null : () => onSwitchChanged(!switchValue),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
+                duration: animDuration,
                 curve: Curves.easeOutCubic,
                 width: 38,
                 height: 21,
@@ -469,17 +495,10 @@ class _State extends State<AppHeaderBar> with WindowListener {
                         : tokens.hairlineStrong,
                     width: 0.75,
                   ),
-                  boxShadow: switchValue
-                      ? [
-                          BoxShadow(
-                            color: tokens.emerald.withValues(alpha: 0.28),
-                            blurRadius: 8,
-                          ),
-                        ]
-                      : null,
+                  boxShadow: toggleGlow,
                 ),
                 child: AnimatedAlign(
-                  duration: const Duration(milliseconds: 160),
+                  duration: animDuration,
                   curve: Curves.easeOutCubic,
                   alignment: switchValue
                       ? Alignment.centerRight

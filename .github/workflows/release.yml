@@ -524,7 +524,7 @@ jobs:
             exit 0
           fi
           PAGE="scripts/release-page/index.html"
-          sed -i "s/v1\.[0-9]*\.[0-9]*/v${LUX_VERSION}/g" "$PAGE"
+          sed -i -E "s/v[0-9]+\.[0-9]+\.[0-9]+/v${LUX_VERSION}/g" "$PAGE"
           python3 - <<'PY'
           import json, os, urllib.request
           api_key = os.environ["HERENOW_API_KEY"].strip()

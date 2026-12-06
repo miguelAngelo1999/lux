@@ -27,9 +27,11 @@ import 'package:lux/util/updater.dart'
         clearUpdaterMessengerKey,
         setUpdaterMessengerKey,
         showUpdateDialog;
+import 'package:lux/util/visual_performance.dart';
 import 'package:lux/util/window_surface.dart';
 import 'package:lux/widget/app_header_bar.dart';
 import 'package:lux/widget/app_sidebar.dart';
+import 'package:lux/widget/command_palette_dialog.dart';
 import 'package:lux/widget/lux_icons.dart';
 import 'package:lux/widget/mac_notification_prompt.dart';
 import 'package:lux/widget/os_compat_banner.dart';
@@ -229,11 +231,24 @@ class _DashboardState extends State<Dashboard> with WindowListener {
     });
   }
 
+  void _openCommandPalette() {
+    showLuxCommandPalette(
+      context,
+      coreManager: widget.coreManager,
+      onNavigate: (tabIndex, {String? settingsFilter}) =>
+          _selectTab(tabIndex, settingsFilter: settingsFilter),
+      messengerKey: _contentMessengerKey,
+      onProxySelected: onCurProxyInfoChange,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = LuxTokens.of(context);
     final tier =
         context.select<AppStateModel, WindowSurfaceTier>((m) => m.surfaceTier);
+    final visualTier =
+        context.select<AppStateModel, VisualEffectsTier>((m) => m.visualTier);
     final advancedMode =
         context.select<AppStateModel, bool>((m) => m.advancedMode);
     final isMac = Platform.isMacOS;
@@ -280,6 +295,8 @@ class _DashboardState extends State<Dashboard> with WindowListener {
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
+        SingleActivator(LogicalKeyboardKey.keyK, meta: isMac, control: !isMac):
+            _openCommandPalette,
         SingleActivator(LogicalKeyboardKey.comma, meta: isMac, control: !isMac):
             () => _selectTab(4),
         SingleActivator(LogicalKeyboardKey.digit1, meta: isMac, control: !isMac):
@@ -298,9 +315,11 @@ class _DashboardState extends State<Dashboard> with WindowListener {
               meta: isMac, control: !isMac): () => _selectTab(4),
         },
       },
-      child: Focus(
+      child: FocusScope(
         autofocus: true,
-        child: Scaffold(
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
           backgroundColor:
               tier.isTranslucent ? Colors.transparent : tokens.canvasOpaque,
           body: LayoutBuilder(
@@ -321,6 +340,7 @@ class _DashboardState extends State<Dashboard> with WindowListener {
                     coreManager: widget.coreManager,
                     compact: compactSidebar,
                     messengerKey: _contentMessengerKey,
+                    onOpenCommandPalette: _openCommandPalette,
                   ),
                   Expanded(
                     child: ScaffoldMessenger(
@@ -340,7 +360,35 @@ class _DashboardState extends State<Dashboard> with WindowListener {
                             WindowsServiceBanner(
                                 coreManager: widget.coreManager),
                             const OsCompatBanner(),
-                            Expanded(child: buildCurrentPage()),
+                            Expanded(
+                              child: visualTier.enablePageTransitions
+                                  ? AnimatedSwitcher(
+                                      duration:
+                                          visualTier.pageTransitionDuration,
+                                      switchInCurve: Curves.easeOutCubic,
+                                      switchOutCurve: Curves.easeOut,
+                                      transitionBuilder: (child, anim) {
+                                        return FadeTransition(
+                                          opacity: anim,
+                                          child: SlideTransition(
+                                            position: Tween<Offset>(
+                                              begin: const Offset(0, 0.012),
+                                              end: Offset.zero,
+                                            ).animate(anim),
+                                            child: child,
+                                          ),
+                                        );
+                                      },
+                                      child: KeyedSubtree(
+                                        key: ValueKey(effectiveTab),
+                                        child: buildCurrentPage(),
+                                      ),
+                                    )
+                                  : KeyedSubtree(
+                                      key: ValueKey(effectiveTab),
+                                      child: buildCurrentPage(),
+                                    ),
+                            ),
                           ],
                         ),
                       ),
@@ -352,6 +400,7 @@ class _DashboardState extends State<Dashboard> with WindowListener {
           ),
         ),
       ),
+    ),
     );
   }
 }

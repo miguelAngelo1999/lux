@@ -14,6 +14,7 @@ import 'package:lux/theme.dart';
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/telemetry.dart' as telem;
 import 'package:lux/util/utils.dart' show convertLocale, getHomeDir;
+import 'package:lux/util/visual_performance.dart';
 import 'package:lux/util/updater.dart'
     show
         checkForUpdate,
@@ -25,6 +26,7 @@ import 'package:lux/util/updater.dart'
         UpdateState,
         UpdateInfo;
 import 'package:lux/widget/backup_proxies_dialog.dart';
+import 'package:lux/widget/lux_horizontal_wheel_scroll.dart';
 import 'package:lux/widget/lux_icons.dart';
 import 'package:lux/widget/lux_scroll_edge_fade.dart';
 import 'package:lux/widget/luxwig_easter_egg_dialog.dart';
@@ -68,6 +70,9 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   String _selectedCategory = 'all';
   String _query = '';
   final _searchCtrl = TextEditingController();
+  final _searchFocusNode = FocusNode();
+  final _filterScrollCtrl = ScrollController();
+  final Map<String, GlobalKey> _pillKeys = {};
 
   telem.TelemetryLevel _telemetryLevel = telem.TelemetryLevel.ops;
   String _telemetryUuid = '';
@@ -141,6 +146,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
         widget.initialCategory != null &&
         _categories.any((c) => c.id == widget.initialCategory)) {
       setState(() => _selectedCategory = widget.initialCategory!);
+      _scrollSelectedPillIntoView(widget.initialCategory!);
     }
   }
 
@@ -154,7 +160,37 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
     _recoveryTimer?.cancel();
     windowManager.removeListener(this);
     _searchCtrl.dispose();
+    _searchFocusNode.dispose();
+    _filterScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _scrollSelectedPillIntoView(String id) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final pillCtx = _pillKeys[id]?.currentContext;
+      if (pillCtx == null) return;
+      final visualTier =
+          Provider.of<AppStateModel>(context, listen: false).visualTier;
+      Scrollable.ensureVisible(
+        pillCtx,
+        alignment: 0.5,
+        duration: visualTier.enablePageTransitions
+            ? const Duration(milliseconds: 220)
+            : Duration.zero,
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  void _focusSearch() {
+    _searchFocusNode.requestFocus();
+    if (_searchCtrl.text.isNotEmpty) {
+      _searchCtrl.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _searchCtrl.text.length,
+      );
+    }
   }
 
   bool _isConnectionError(dynamic e) {
@@ -217,6 +253,9 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
         _pendingUpdateVersion = pending ?? '';
         _isReconnecting = false;
       });
+      if (_selectedCategory != 'all') {
+        _scrollSelectedPillIntoView(_selectedCategory);
+      }
     } catch (e) {
       if (!mounted) return;
       if (_isConnectionError(e)) {
@@ -401,6 +440,73 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
             title: 'Theme',
             keywords: ['dark', 'light', 'appearance', 'obsidian', 'porcelain'],
             build: (ctx) => _themeTile(ctx),
+          ),
+          SettingRow(
+            title: 'Visual Effects',
+            keywords: [
+              'visual',
+              'effects',
+              'performance',
+              'cpu',
+              'memory',
+              'ram',
+              'animations',
+              'reduced',
+              'sparkline',
+              'battery',
+            ],
+            build: (ctx) {
+              final mode = ctx.select<AppStateModel, VisualEffectsMode>(
+                (m) => m.visualEffectsMode,
+              );
+              final tier = ctx.select<AppStateModel, VisualEffectsTier>(
+                (m) => m.visualTier,
+              );
+              final hw = ctx.select<AppStateModel, HardwareVisualProfile>(
+                (m) => m.hardwareProfile,
+              );
+              final tierLabel = switch (tier) {
+                VisualEffectsTier.full => tl(ctx, 'Full'),
+                VisualEffectsTier.balanced => tl(ctx, 'Balanced'),
+                VisualEffectsTier.reduced => tl(ctx, 'Reduced'),
+              };
+              final sub = switch (mode) {
+                VisualEffectsMode.auto => tier == VisualEffectsTier.reduced
+                    ? '${tl(ctx, 'Auto')}: $tierLabel — ${tl(ctx, 'saving CPU & memory')}'
+                    : '${tl(ctx, 'Auto')}: $tierLabel (${hw.describeHardware(singularCore: tl(ctx, 'core'), pluralCores: tl(ctx, 'cores'))})',
+                VisualEffectsMode.full => tl(
+                    ctx,
+                    'All luxury visuals enabled (sparkline, pulse, transitions, glass fade).',
+                  ),
+                VisualEffectsMode.reduced => tl(
+                    ctx,
+                    'Minimal animations and effects to save CPU and memory.',
+                  ),
+              };
+              return segmentedTile<VisualEffectsMode>(
+                context: ctx,
+                title: 'Visual Effects',
+                subtitle: sub,
+                value: mode,
+                options: const [
+                  VisualEffectsMode.auto,
+                  VisualEffectsMode.full,
+                  VisualEffectsMode.reduced,
+                ],
+                label: (v) => switch (v) {
+                  VisualEffectsMode.auto => 'Auto',
+                  VisualEffectsMode.full => 'Full',
+                  VisualEffectsMode.reduced => 'Reduced',
+                },
+                onChanged: (v) async {
+                  await writeVisualEffectsMode(v);
+                  if (!mounted) return;
+                  // ignore: use_build_context_synchronously
+                  Provider.of<AppStateModel>(context, listen: false)
+                      .updateVisualEffectsMode(v);
+                },
+              );
+            },
           ),
           SettingRow(
             title: 'Language',
@@ -3009,40 +3115,60 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
 
     final searching = _query.isNotEmpty;
 
-    return Column(
-      children: [
-        if (_isReconnecting)
-          Container(
-            color: tokens.amber.withValues(alpha: 0.14),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 1.8, color: tokens.amber),
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        SingleActivator(
+          LogicalKeyboardKey.keyF,
+          meta: Platform.isMacOS,
+          control: !Platform.isMacOS,
+        ): _focusSearch,
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_query.isNotEmpty) {
+            _searchCtrl.clear();
+          } else {
+            _searchFocusNode.unfocus();
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Column(
+          children: [
+            if (_isReconnecting)
+              Container(
+                color: tokens.amber.withValues(alpha: 0.14),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 1.8, color: tokens.amber),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: TText(
+                        'Reconnecting to Lux core...',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _load,
+                      child: const TText('Retry'),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: TText(
-                    'Reconnecting to Lux core...',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                ),
-                TextButton(
-                  onPressed: _load,
-                  child: const TText('Retry'),
-                ),
-              ],
+              ),
+            _topFilterBar(tokens),
+            Container(height: 0.75, color: tokens.hairline),
+            Expanded(
+              child:
+                  searching ? _searchResults(tokens) : _groupedSettingsList(),
             ),
-          ),
-        _topFilterBar(tokens),
-        Container(height: 0.75, color: tokens.hairline),
-        Expanded(
-          child: searching ? _searchResults(tokens) : _groupedSettingsList(),
+          ],
         ),
-      ],
+      ),
     );
   }
 
@@ -3060,6 +3186,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                   child: TextField(
                     key: const Key('settings-search-field'),
                     controller: _searchCtrl,
+                    focusNode: _searchFocusNode,
                     textAlignVertical: TextAlignVertical.center,
                     style: TextStyle(fontSize: 12, color: tokens.textPrimary),
                     decoration: InputDecoration(
@@ -3125,29 +3252,39 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
           // Horizontal category filter pills — replaces the cramped 2nd sidebar.
           Builder(builder: (ctx) {
             final adv = ctx.select<AppStateModel, bool>((m) => m.advancedMode);
+            final visualTier = ctx.select<AppStateModel, VisualEffectsTier>(
+              (m) => m.visualTier,
+            );
             final cats = _categoriesForMode(adv);
-            return LuxScrollEdgeFade(
-              axis: Axis.horizontal,
-              startFade: 14,
-              endFade: 24,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _filterPill(
-                      tokens: tokens,
-                      id: 'all',
-                      label: 'All',
-                    ),
-                    for (final c in cats) ...[
-                      const SizedBox(width: 5),
+            return LuxHorizontalWheelScroll(
+              controller: _filterScrollCtrl,
+              child: LuxScrollEdgeFade(
+                axis: Axis.horizontal,
+                startFade: 14,
+                endFade: 24,
+                child: SingleChildScrollView(
+                  key: const Key('settings-filter-scroll'),
+                  controller: _filterScrollCtrl,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
                       _filterPill(
                         tokens: tokens,
-                        id: c.id,
-                        label: c.label,
+                        visualTier: visualTier,
+                        id: 'all',
+                        label: 'All',
                       ),
+                      for (final c in cats) ...[
+                        const SizedBox(width: 5),
+                        _filterPill(
+                          tokens: tokens,
+                          visualTier: visualTier,
+                          id: c.id,
+                          label: c.label,
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             );
@@ -3175,11 +3312,15 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
 
   Widget _filterPill({
     required LuxTokens tokens,
+    required VisualEffectsTier visualTier,
     required String id,
     required String label,
   }) {
     final active = _selectedCategory == id && _query.isEmpty;
+    final pillKey = _pillKeys.putIfAbsent(id, () => GlobalKey());
+
     return Material(
+      key: pillKey,
       type: MaterialType.transparency,
       child: InkWell(
         key: Key('settings-filter-$id'),
@@ -3187,9 +3328,10 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
         onTap: () {
           if (_query.isNotEmpty) _searchCtrl.clear();
           setState(() => _selectedCategory = id);
+          _scrollSelectedPillIntoView(id);
         },
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+          duration: visualTier.microAnimationDuration,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
           decoration: BoxDecoration(
             color: active

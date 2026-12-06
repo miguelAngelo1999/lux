@@ -5,6 +5,8 @@
 // whose stored value was no longer offered threw on build. These drive the real
 // page against a fake core so both are covered without a device.
 
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lux/core/core_config.dart';
@@ -200,5 +202,71 @@ void main() {
         }
       });
     }
+  });
+
+  group('filter pill bar horizontal wheel/trackpad scrolling', () {
+    testWidgets('vertical mouse wheel scrolls filter pills horizontally',
+        (tester) async {
+      await pumpSettings(tester, FakeCore(), size: const Size(460, 700));
+      final scrollFinder = find.byKey(const Key('settings-filter-scroll'));
+      final controller =
+          tester.widget<SingleChildScrollView>(scrollFinder).controller!;
+      expect(controller.position.maxScrollExtent, greaterThan(0));
+      expect(controller.offset, 0.0);
+
+      final center = tester.getCenter(scrollFinder);
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.hover(center));
+      await tester.pump();
+
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+      await tester.pumpAndSettle();
+      final afterDown = controller.offset;
+      expect(afterDown, greaterThan(0));
+
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, -120)));
+      await tester.pumpAndSettle();
+      expect(controller.offset, lessThan(afterDown));
+    });
+
+    testWidgets('horizontal wheel scrolls normally without double-scrolling',
+        (tester) async {
+      await pumpSettings(tester, FakeCore(), size: const Size(460, 700));
+      final scrollFinder = find.byKey(const Key('settings-filter-scroll'));
+      final controller =
+          tester.widget<SingleChildScrollView>(scrollFinder).controller!;
+      final maxExtent = controller.position.maxScrollExtent;
+      expect(maxExtent, greaterThan(0));
+
+      final center = tester.getCenter(scrollFinder);
+      final pointer = TestPointer(2, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.hover(center));
+      await tester.pump();
+
+      final delta = maxExtent > 80 ? 80.0 : maxExtent * 0.5;
+      await tester.sendEventToBinding(pointer.scroll(Offset(delta, 0)));
+      await tester.pumpAndSettle();
+      expect(controller.offset, closeTo(delta, 1.0));
+    });
+
+    testWidgets('vertical trackpad pan scrolls filter pills horizontally',
+        (tester) async {
+      await pumpSettings(tester, FakeCore(), size: const Size(460, 700));
+      final scrollFinder = find.byKey(const Key('settings-filter-scroll'));
+      final controller =
+          tester.widget<SingleChildScrollView>(scrollFinder).controller!;
+      expect(controller.position.maxScrollExtent, greaterThan(0));
+      expect(controller.offset, 0.0);
+
+      final center = tester.getCenter(scrollFinder);
+      final trackpad = TestPointer(3, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(trackpad.panZoomStart(center));
+      await tester.sendEventToBinding(
+          trackpad.panZoomUpdate(center, pan: const Offset(0, -80)));
+      await tester.sendEventToBinding(trackpad.panZoomEnd());
+      await tester.pumpAndSettle();
+
+      expect(controller.offset, greaterThan(0));
+    });
   });
 }

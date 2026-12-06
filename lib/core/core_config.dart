@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:lux/util/utils.dart';
+import 'package:lux/util/visual_performance.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as path;
 import 'package:uuid/uuid.dart';
@@ -185,6 +186,19 @@ Future<bool> readAdvancedMode() async {
 Future<void> writeAdvancedMode(bool enabled) async {
   final prefs = await _readPrefs();
   prefs['advancedMode'] = enabled;
+  await _writePrefs(prefs);
+}
+
+// ── Hardware-adaptive visual effects preference ───────────────────────────────
+
+Future<VisualEffectsMode> readVisualEffectsMode() async {
+  final prefs = await _readPrefs();
+  return parseVisualEffectsMode(prefs['visualEffectsMode'] as String?);
+}
+
+Future<void> writeVisualEffectsMode(VisualEffectsMode mode) async {
+  final prefs = await _readPrefs();
+  prefs['visualEffectsMode'] = mode.toWire();
   await _writePrefs(prefs);
 }
 

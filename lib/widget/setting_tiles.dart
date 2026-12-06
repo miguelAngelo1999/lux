@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:lux/model/app.dart';
 import 'package:lux/theme.dart';
 import 'package:lux/util/t_text.dart';
+import 'package:lux/util/visual_performance.dart';
 import 'package:lux/widget/lux_icons.dart';
+import 'package:provider/provider.dart';
 
 /// Reusable settings rows styled in Lux's Porcelain Light / Obsidian Dark
 /// hairline card system.
@@ -480,39 +483,96 @@ Widget actionTile({
               color: tokens.cobalt,
             ),
           )
-        : OutlinedButton(
+        : _LuxActionButton(
             onPressed: onPressed,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: tokens.textPrimary,
-              side: BorderSide(color: tokens.hairlineStrong, width: 0.75),
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              minimumSize: const Size(0, 29),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(7),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (glyph != null) ...[
-                  LuxIcon(glyph, size: 12.5, color: tokens.textSecondary),
-                  const SizedBox(width: 5),
-                ] else if (icon != null) ...[
-                  Icon(icon, size: 13.5, color: tokens.textSecondary),
-                  const SizedBox(width: 5),
-                ],
-                TText(
-                  buttonLabel,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-              ],
-            ),
+            buttonLabel: buttonLabel,
+            icon: icon,
+            glyph: glyph,
           ),
   );
+}
+
+class _LuxActionButton extends StatefulWidget {
+  final VoidCallback? onPressed;
+  final String buttonLabel;
+  final IconData? icon;
+  final LuxGlyph? glyph;
+
+  const _LuxActionButton({
+    required this.onPressed,
+    required this.buttonLabel,
+    this.icon,
+    this.glyph,
+  });
+
+  @override
+  State<_LuxActionButton> createState() => _LuxActionButtonState();
+}
+
+class _LuxActionButtonState extends State<_LuxActionButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = LuxTokens.of(context);
+    var enableHover = true;
+    try {
+      enableHover = context
+          .select<AppStateModel, VisualEffectsTier>((m) => m.visualTier)
+          .enableHoverHighlights;
+    } catch (_) {}
+
+    final activeHover = _hovered && enableHover && widget.onPressed != null;
+
+    return MouseRegion(
+      onEnter: (_) {
+        if (enableHover && !_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: OutlinedButton(
+        onPressed: widget.onPressed,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: tokens.textPrimary,
+          backgroundColor: activeHover
+              ? tokens.subtlePillBg
+              : Colors.transparent,
+          side: BorderSide(
+            color: activeHover
+                ? tokens.cobalt.withValues(alpha: 0.45)
+                : tokens.hairlineStrong,
+            width: 0.75,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(0, 29),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(7),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.glyph != null) ...[
+              LuxIcon(widget.glyph!, size: 12.5, color: tokens.textSecondary),
+              const SizedBox(width: 5),
+            ] else if (widget.icon != null) ...[
+              Icon(widget.icon, size: 13.5, color: tokens.textSecondary),
+              const SizedBox(width: 5),
+            ],
+            TText(
+              widget.buttonLabel,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// A read-only value with a copy button, for identifiers and paths.
