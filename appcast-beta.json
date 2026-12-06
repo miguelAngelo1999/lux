@@ -1,17 +1,17 @@
 {
-  "version": "1.50.158",
+  "version": "1.50.159",
   "channel": "beta",
-  "notes": "fix(cert): verify and auto-repair Node.js/Electron CA bundle and session env vars",
+  "notes": "feat(recovery): add cross-platform Settings Recovery tools and offline proxy reset",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "7c84bcb1e364f961713b34d5582a1ae33bb154d6dff8ab07991acda7697a11cc",
-    "size": 46670973,
-    "version": "1.50.158"
+    "sha256": "230b29c2fe2ce09ba44770583000cdfd854d079e278409912bc9ce55986cf064",
+    "size": 46550224,
+    "version": "1.50.159"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "37e055dba8155083eda231c24570bc09a4a124ea96a40634120b9f10b1783a29",
-    "size": 26244859,
-    "version": "1.50.158"
+    "sha256": "eef822616e2b1bb3f68ff456a00f8affe9da80fd7cc2b80d36f64770d26cd4c9",
+    "size": 26289666,
+    "version": "1.50.159"
   }
 }
