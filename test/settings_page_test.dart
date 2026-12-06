@@ -83,6 +83,7 @@ void main() {
         'General',
         'Network',
         'DNS',
+        'Recovery',
         'TUN / Mixed',
         'Privacy',
         'Advanced',
@@ -191,7 +192,7 @@ void main() {
         await pumpSettings(tester, FakeCore(), size: size);
         expect(tester.takeException(), isNull);
 
-        for (final id in ['updates', 'general', 'network', 'tun', 'dns', 'privacy', 'advanced']) {
+        for (final id in ['updates', 'general', 'network', 'tun', 'dns', 'recovery', 'privacy', 'advanced']) {
           await tester.tap(find.byKey(Key('settings-filter-$id')));
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull,

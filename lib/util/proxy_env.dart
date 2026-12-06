@@ -37,8 +37,10 @@ const allCaEnvKeys = [
 const _proxyRoutingEnvKeys = [
   'HTTP_PROXY',
   'HTTPS_PROXY',
+  'ALL_PROXY',
   'http_proxy',
   'https_proxy',
+  'all_proxy',
   'NO_PROXY',
   'no_proxy',
 ];

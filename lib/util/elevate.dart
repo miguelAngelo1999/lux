@@ -131,7 +131,6 @@ echo "\$USER_NAME ALL=(root) NOPASSWD: $canonicalRealCorePath *" > /etc/sudoers.
 echo "\$USER_NAME ALL=(root) NOPASSWD: /bin/bash $_helperDir/lux_proxy_apply.sh *" >> /etc/sudoers.d/lux_core
 echo "\$USER_NAME ALL=(root) NOPASSWD: /bin/bash $_helperDir/lux_proxy_clear.sh" >> /etc/sudoers.d/lux_core
 echo "\$USER_NAME ALL=(root) NOPASSWD: /bin/bash $_helperDir/lux_cert_install.sh" >> /etc/sudoers.d/lux_core
-echo "\$USER_NAME ALL=(root) NOPASSWD: /bin/bash $_helperDir/lux_network_reset.sh" >> /etc/sudoers.d/lux_core
 echo "\$USER_NAME ALL=(root) NOPASSWD: /bin/bash $_helperDir/lux_updater.sh" >> /etc/sudoers.d/lux_core
 chmod 0440 /etc/sudoers.d/lux_core
 

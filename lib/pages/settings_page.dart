@@ -76,6 +76,10 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
 
   bool _checkingUpdate = false;
   bool _enablingWindowsService = false;
+  bool _flushingDns = false;
+  bool _resettingProxy = false;
+  bool _closingConnections = false;
+  bool _repairingCerts = false;
   String _appVersion = '';
   String _pendingUpdateVersion = '';
   String _languagePref = 'system';
@@ -112,6 +116,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
     (id: 'network', glyph: LuxGlyph.globe, label: 'Network'),
     (id: 'tun', glyph: LuxGlyph.route, label: 'TUN / Mixed'),
     (id: 'dns', glyph: LuxGlyph.shield, label: 'DNS'),
+    (id: 'recovery', glyph: LuxGlyph.refresh, label: 'Recovery'),
     (id: 'privacy', glyph: LuxGlyph.lock, label: 'Privacy'),
     (id: 'advanced', glyph: LuxGlyph.bolt, label: 'Advanced'),
   ];
@@ -811,6 +816,119 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
               subtitle: 'Modify system DNS to route through Lux',
               value: s.hijackDns,
               onChanged: saving ? null : (v) => _save(s.copyWith(hijackDns: v)),
+            ),
+          ),
+        ];
+
+      case 'recovery':
+        return [
+          SettingRow(
+            title: 'Flush DNS Cache',
+            keywords: [
+              'dns',
+              'flush',
+              'cache',
+              'resolve',
+              'website',
+              'stale',
+              'fakeip',
+              'fix',
+              'repair',
+              'recovery',
+            ],
+            build: (ctx) => actionTile(
+              context: ctx,
+              title: 'Flush DNS Cache',
+              subtitle:
+                  'Clear stale DNS entries in Lux and the OS without disconnecting.',
+              buttonLabel: 'Flush',
+              glyph: LuxGlyph.refresh,
+              busy: _flushingDns,
+              onPressed: _flushingDns ? null : _runFlushDns,
+            ),
+          ),
+          SettingRow(
+            title: 'Reset Stuck Proxy & DNS',
+            keywords: [
+              'reset',
+              'proxy',
+              'stuck',
+              'no internet',
+              'offline',
+              'direct',
+              'crash',
+              'network',
+              'restore',
+              'fix',
+              'recovery',
+            ],
+            build: (ctx) => actionTile(
+              context: ctx,
+              title: 'Reset Stuck Proxy & DNS',
+              subtitle:
+                  'Restore direct internet if Lux closed unexpectedly and left proxy or DNS active.',
+              buttonLabel: 'Reset',
+              glyph: LuxGlyph.globe,
+              busy: _resettingProxy,
+              onPressed:
+                  _resettingProxy ? null : () => _runResetStuckProxyAndDns(),
+            ),
+          ),
+          SettingRow(
+            title: 'Close Stuck Connections',
+            keywords: [
+              'connections',
+              'stuck',
+              'frozen',
+              'hung',
+              'sockets',
+              'tabs',
+              'sleep',
+              'wake',
+              'reset',
+              'recovery',
+            ],
+            build: (ctx) => actionTile(
+              context: ctx,
+              title: 'Close Stuck Connections',
+              subtitle:
+                  'Drop hung sockets after sleep or proxy changes without restarting Wi-Fi.',
+              buttonLabel: 'Close All',
+              glyph: LuxGlyph.close,
+              busy: _closingConnections,
+              onPressed:
+                  _closingConnections ? null : _runCloseStuckConnections,
+            ),
+          ),
+          SettingRow(
+            title: 'Repair App Certificates',
+            keywords: [
+              'certificate',
+              'cert',
+              'ca',
+              'ssl',
+              'tls',
+              'node',
+              'electron',
+              'vscode',
+              'antigravity',
+              'python',
+              'firefox',
+              'npm',
+              'mitm',
+              'trust',
+              'repair',
+              'recovery',
+            ],
+            build: (ctx) => actionTile(
+              context: ctx,
+              title: 'Repair App Certificates',
+              subtitle:
+                  'Refresh trusted CA certificates for VS Code, Node.js, Electron, Python, and Firefox.',
+              buttonLabel: 'Repair',
+              glyph: LuxGlyph.shield,
+              busy: _repairingCerts,
+              onPressed: _repairingCerts ? null : _runRepairAppCertificates,
             ),
           ),
         ];
@@ -2687,6 +2805,122 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
     }
   }
 
+  // ── Quick Recovery actions ─────────────────────────────────────────────────
+
+  Future<void> _runFlushDns() async {
+    final okMsg = tl(context, 'DNS cache flushed');
+    final errPrefix = tl(context, 'DNS cache flush failed');
+    setState(() => _flushingDns = true);
+    try {
+      final res = await widget.coreManager.flushDns();
+      if (!mounted) return;
+      _notify(
+        res.ok ? okMsg : '$errPrefix: ${res.summary}',
+        isError: !res.ok,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _notify('$errPrefix: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _flushingDns = false);
+    }
+  }
+
+  Future<void> _runResetStuckProxyAndDns({bool skipConfirm = false}) async {
+    final appStateModel = Provider.of<AppStateModel>(context, listen: false);
+    final isStarted =
+        appStateModel.isStarted || widget.coreManager.appState.isStarted;
+    final okMsg = tl(context, 'System proxy and DNS restored');
+    final warnPrefix = tl(context, 'Proxy reset warning');
+
+    if (!skipConfirm && isStarted) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const TText('Reset Stuck Proxy & DNS?'),
+          content: const TText('Disconnect Lux and restore direct internet?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const TText('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const TText('Reset'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    setState(() => _resettingProxy = true);
+    try {
+      final res = await widget.coreManager.resetStuckProxyAndDns();
+      if (res.stoppedProxy || isStarted) {
+        appStateModel.updateIsStarted(false);
+        widget.coreManager.appState.updateIsStarted(false);
+      }
+      if (!mounted) return;
+      _notify(
+        res.ok ? okMsg : '$warnPrefix: ${res.summary}',
+        isError: !res.ok,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _notify('$warnPrefix: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _resettingProxy = false);
+    }
+  }
+
+  Future<void> _runCloseStuckConnections() async {
+    final okMsg = tl(context, 'Closed active connections');
+    final errPrefix = tl(context, 'Could not close connections');
+    setState(() => _closingConnections = true);
+    try {
+      await widget.coreManager.closeAllConnections();
+      if (!mounted) return;
+      _notify(okMsg);
+    } catch (e) {
+      if (!mounted) return;
+      _notify('$errPrefix: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _closingConnections = false);
+    }
+  }
+
+  Future<void> _runRepairAppCertificates() async {
+    final appStateModel = Provider.of<AppStateModel>(context, listen: false);
+    final isStarted =
+        appStateModel.isStarted || widget.coreManager.appState.isStarted;
+    final okMsg = tl(
+      context,
+      'App certificates repaired — restart VS Code, Node, or Electron apps if already open',
+    );
+    final errPrefix = tl(context, 'Certificate repair incomplete');
+
+    setState(() => _repairingCerts = true);
+    try {
+      final res =
+          await widget.coreManager.repairAppCertificates(isStarted: isStarted);
+      if (!mounted) return;
+      if (res.ok) {
+        _notify(okMsg);
+      } else {
+        final missing = res.missingVars.isEmpty
+            ? 'proxy_ca_bundle.pem'
+            : res.missingVars.join(', ');
+        _notify('$errPrefix: $missing', isError: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _notify('$errPrefix: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _repairingCerts = false);
+    }
+  }
+
   // ── Layout ─────────────────────────────────────────────────────────────────
 
   @override
@@ -2721,17 +2955,49 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                   style: TextStyle(fontSize: 12.5, color: tokens.textMuted),
                 ),
                 const SizedBox(height: 18),
-                OutlinedButton(
-                  onPressed: _load,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      LuxIcon(LuxGlyph.refresh,
-                          size: 13.5, color: tokens.textPrimary),
-                      const SizedBox(width: 6),
-                      const TText('Retry'),
-                    ],
-                  ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _load,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          LuxIcon(LuxGlyph.refresh,
+                              size: 13.5, color: tokens.textPrimary),
+                          const SizedBox(width: 6),
+                          const TText('Retry'),
+                        ],
+                      ),
+                    ),
+                    OutlinedButton(
+                      key: const Key('recovery-offline-reset-proxy'),
+                      onPressed: _resettingProxy
+                          ? null
+                          : () => _runResetStuckProxyAndDns(skipConfirm: true),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_resettingProxy)
+                            SizedBox(
+                              width: 13.5,
+                              height: 13.5,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: tokens.cobalt,
+                              ),
+                            )
+                          else
+                            LuxIcon(LuxGlyph.globe,
+                                size: 13.5, color: tokens.textPrimary),
+                          const SizedBox(width: 6),
+                          const TText('Reset Proxy & DNS'),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -2891,7 +3157,13 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
     );
   }
 
-  static const _simpleCategoryIds = {'updates', 'general', 'network', 'privacy'};
+  static const _simpleCategoryIds = {
+    'updates',
+    'general',
+    'network',
+    'recovery',
+    'privacy',
+  };
 
   List<({String id, LuxGlyph glyph, String label})> _categoriesForMode(
       bool advancedMode) {

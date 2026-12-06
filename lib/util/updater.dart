@@ -1603,7 +1603,6 @@ if [ -n "$USER_NAME" ] && [ -f "$REAL" ]; then
     echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_proxy_apply.sh *"
     echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_proxy_clear.sh"
     echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_cert_install.sh"
-    echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_network_reset.sh"
     echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_updater.sh"
   } > /etc/sudoers.d/lux_core
   chmod 0440 /etc/sudoers.d/lux_core

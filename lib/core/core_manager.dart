@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:lux/error.dart';
 import 'package:lux/model/app.dart';
 import 'package:lux/util/app_log.dart';
+import 'package:lux/util/network_recovery.dart';
 import 'package:lux/util/process_manager.dart';
 import 'package:lux/util/proxy_env.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -1991,6 +1992,77 @@ class CoreManager {
   /// Close all active connections.
   Future<void> closeAllConnections() async {
     await dio.delete('$baseHttpUrl/connection');
+  }
+
+  /// Flushes Lux's internal DNS cache and the OS DNS resolver cache via the
+  /// elevated core, falling back to direct OS commands if the core is offline.
+  Future<RecoveryActionResult> flushDns() async {
+    RecoveryActionResult result;
+    try {
+      final res = await dio.post(
+        '$baseHttpUrl/recovery/flush-dns',
+        options: Options(receiveTimeout: const Duration(seconds: 15)),
+      );
+      if (res.data is Map) {
+        result = RecoveryActionResult.fromJson(
+            Map<String, dynamic>.from(res.data as Map));
+      } else {
+        result = await flushDnsOfflineFallback();
+      }
+    } catch (_) {
+      result = await flushDnsOfflineFallback();
+    }
+    appLog('RECOVERY', 'flushDns ok=${result.ok} summary=${result.summary}');
+    return result;
+  }
+
+  /// Disconnects any active proxy session, clears stuck OS proxy/DNS/env
+  /// configuration via the elevated core, and always refreshes interactive
+  /// user-session state (WinINET / launchctl). Falls back cleanly if offline.
+  Future<RecoveryActionResult> resetStuckProxyAndDns() async {
+    RecoveryActionResult result;
+    try {
+      final res = await dio.post(
+        '$baseHttpUrl/recovery/reset-proxy',
+        options: Options(receiveTimeout: const Duration(seconds: 15)),
+      );
+      if (res.data is Map) {
+        result = RecoveryActionResult.fromJson(
+            Map<String, dynamic>.from(res.data as Map));
+        await clearProxyEnv();
+      } else {
+        result = await resetProxyOfflineFallback();
+      }
+    } catch (_) {
+      result = await resetProxyOfflineFallback();
+    }
+
+    if (result.stoppedProxy || appState.isStarted) {
+      appState.updateIsStarted(false);
+    }
+    appLog(
+      'RECOVERY',
+      'resetStuckProxyAndDns ok=${result.ok} stopped=${result.stoppedProxy} summary=${result.summary}',
+    );
+    return result;
+  }
+
+  /// Re-exports trusted OS/proxy CA certificates, syncs runtime CA environment
+  /// variables + Firefox policy, and verifies user-session readiness.
+  Future<({bool ok, List<String> missingVars, String? bundlePath})>
+      repairAppCertificates({required bool isStarted}) async {
+    await ensureRuntimeCaTrust(includeProxyEnv: isStarted);
+    final st = await verifyCaEnvInUserSession();
+    final ok = st.bundleExists && st.envReady;
+    appLog(
+      'RECOVERY',
+      'repairAppCertificates ok=$ok missing=${st.missingVars.join(",")}',
+    );
+    return (
+      ok: ok,
+      missingVars: st.missingVars,
+      bundlePath: st.bundlePath,
+    );
   }
 
   // ── HTTPS Inspection (MITM) API ───────────────────────────────────────────
