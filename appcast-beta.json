@@ -1,17 +1,17 @@
 {
-  "version": "1.50.162",
+  "version": "1.50.163",
   "channel": "beta",
-  "notes": "fix(core): harden sleep/wake power races, user-switch stop, and CA badge sync",
+  "notes": "fix(rules): normalize pasted URLs in DOMAIN, DOMAIN-SUFFIX, and DNS-MAP rules",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "bccb7443dbc81933503427134805c72a5b91cc2367c4e12c1d266f1adb4bdf92",
-    "size": 46655107,
-    "version": "1.50.162"
+    "sha256": "a84ffb45d9c9f0ab4692ca065b2e262b1cc881d9aba07aeab50d139caae1767b",
+    "size": 46658838,
+    "version": "1.50.163"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "d69c58c945cfaf4c1c31501a3de0c3af5cd6f06d21a99d7ec130df995a74d344",
-    "size": 26338846,
-    "version": "1.50.162"
+    "sha256": "462e4fea6d542d20e6814311182350f9a62c50a341bb415ed7e684b6a40f40f8",
+    "size": 26340173,
+    "version": "1.50.163"
   }
 }
