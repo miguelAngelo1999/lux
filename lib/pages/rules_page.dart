@@ -32,6 +32,49 @@ List<String> applyReorder(List<String> ids, int oldIndex, int newIndex) {
   return out;
 }
 
+/// Normalizes user-entered rule payloads so pasting a full URL into a `DOMAIN`,
+/// `DOMAIN-SUFFIX`, or `DNS-MAP` domain field cleanly extracts the bare
+/// hostname (stripping scheme, path/query, port, trailing dot, and leading
+/// `*.` / `.` on `DOMAIN-SUFFIX`).
+String normalizeRulePayload(String ruleType, String raw) {
+  var s = raw.trim();
+  if (s.isEmpty) return '';
+  if (ruleType != 'DOMAIN' &&
+      ruleType != 'DOMAIN-SUFFIX' &&
+      ruleType != 'DNS-MAP-DOMAIN') {
+    return s;
+  }
+  if (s.contains('://')) {
+    final uri = Uri.tryParse(s);
+    if (uri != null && uri.host.isNotEmpty) {
+      s = uri.host;
+    }
+  } else {
+    final cutIdx = s.indexOf(RegExp(r'[/?#]'));
+    if (cutIdx >= 0) {
+      s = s.substring(0, cutIdx);
+    }
+    final colonIdx = s.lastIndexOf(':');
+    if (colonIdx > 0 && !s.contains(']')) {
+      final maybePort = s.substring(colonIdx + 1);
+      if (int.tryParse(maybePort) != null) {
+        s = s.substring(0, colonIdx);
+      }
+    }
+  }
+  s = s.trim().toLowerCase();
+  while (s.endsWith('.')) {
+    s = s.substring(0, s.length - 1);
+  }
+  if (ruleType == 'DOMAIN-SUFFIX') {
+    if (s.startsWith('*.')) s = s.substring(2);
+    while (s.startsWith('.')) {
+      s = s.substring(1);
+    }
+  }
+  return s;
+}
+
 class RulesPage extends StatefulWidget {
   final CoreManager coreManager;
   final VoidCallback? onOpenBypassCidrs;
@@ -373,12 +416,14 @@ class _RulesPageState extends State<RulesPage> with WindowListener {
 
     if (result != true) return;
 
-    // Assemble the payload
+    // Assemble and normalize the payload
     if (ruleType == 'DNS-MAP') {
-      if (dnsMapDomain.trim().isEmpty || dnsMapIp.trim().isEmpty) return;
-      payload = '${dnsMapDomain.trim()};${dnsMapIp.trim()}';
+      final normDomain = normalizeRulePayload('DNS-MAP-DOMAIN', dnsMapDomain);
+      if (normDomain.isEmpty || dnsMapIp.trim().isEmpty) return;
+      payload = '$normDomain;${dnsMapIp.trim()}';
     } else {
-      if (payload.trim().isEmpty) return;
+      payload = normalizeRulePayload(ruleType, payload);
+      if (payload.isEmpty) return;
     }
 
     final parts = [ruleType, payload.trim(), policy];
