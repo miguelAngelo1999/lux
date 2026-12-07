@@ -1041,6 +1041,8 @@ class CoreManager {
                 'could not be verified. Open Proxies and click Test to repair.',
               );
             }
+          } else {
+            caTrustGeneration.value++;
           }
         }
         return;
@@ -1598,6 +1600,16 @@ class CoreManager {
     } catch (_) {}
   }
 
+  Future<void> _syncInitialCaEnv() async {
+    try {
+      await applyCaEnv();
+      final st = await verifyCaEnvInUserSession();
+      if (st.bundleExists && st.envReady) {
+        caTrustGeneration.value++;
+      }
+    } catch (_) {}
+  }
+
   /// Fully restarts the lux_core OS daemon, waits for it to respond to /ping,
   /// and fires onReady() to reconnect WebSockets and app state.
   Future<void> restartCore() async {
@@ -1607,7 +1619,7 @@ class CoreManager {
       await _stopAndExitRunningCore();
       await coreProcess?.run();
       await ping();
-      unawaited(applyCaEnv());
+      unawaited(_syncInitialCaEnv());
       await refreshOsCompat();
       coreGeneration.value++;
       onReady();
@@ -1644,7 +1656,7 @@ class CoreManager {
   Future<void> run() async {
     await coreProcess?.run();
     await ping();
-    unawaited(applyCaEnv());
+    unawaited(_syncInitialCaEnv());
     await refreshOsCompat();
     coreGeneration.value++;
     onReady();

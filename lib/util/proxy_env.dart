@@ -59,14 +59,17 @@ Future<void> applyProxyEnv() async {
 Future<void> applyCaEnv() async {
   final ca = await _caBundlePath();
   if (ca == null) return;
-  if (Platform.isMacOS) {
-    await Future.wait([
-      for (final key in allCaEnvKeys) Process.run('launchctl', ['setenv', key, ca]),
-    ]);
-  } else if (Platform.isWindows) {
-    final vars = <String, String?>{for (final k in allCaEnvKeys) k: ca};
-    await _runWindowsEnvScript(buildWindowsSetEnvScript(vars));
-  }
+  try {
+    if (Platform.isMacOS) {
+      await Future.wait([
+        for (final key in allCaEnvKeys)
+          Process.run('/bin/launchctl', ['setenv', key, ca]),
+      ]);
+    } else if (Platform.isWindows) {
+      final vars = <String, String?>{for (final k in allCaEnvKeys) k: ca};
+      await _runWindowsEnvScript(buildWindowsSetEnvScript(vars));
+    }
+  } catch (_) {}
 }
 
 /// Verifies whether `proxy_ca_bundle.pem` exists and all [requiredCaEnvKeys]
@@ -202,10 +205,12 @@ Future<void> _applyMacOS() async {
     if (ca != null)
       for (final key in allCaEnvKeys) key: ca,
   };
-  await Future.wait([
-    for (final e in vars.entries)
-      Process.run('launchctl', ['setenv', e.key, e.value]),
-  ]);
+  try {
+    await Future.wait([
+      for (final e in vars.entries)
+        Process.run('/bin/launchctl', ['setenv', e.key, e.value]),
+    ]);
+  } catch (_) {}
 }
 
 Future<void> _clearMacOS() async {
@@ -216,9 +221,11 @@ Future<void> _clearMacOS() async {
     'NODE_OPTIONS',
     if (ca == null) ...allCaEnvKeys,
   ];
-  await Future.wait([
-    for (final k in keys) Process.run('launchctl', ['unsetenv', k]),
-  ]);
+  try {
+    await Future.wait([
+      for (final k in keys) Process.run('/bin/launchctl', ['unsetenv', k]),
+    ]);
+  } catch (_) {}
 }
 
 // ── Windows: persistent User-scope environment variables & WinINET refresh ───
@@ -280,14 +287,16 @@ String buildWindowsGetEnvScript(List<String> keys) {
 }
 
 Future<void> _runWindowsEnvScript(String script) async {
-  await Process.run('powershell.exe', [
-    '-noprofile',
-    '-NonInteractive',
-    '-WindowStyle',
-    'Hidden',
-    '-command',
-    script,
-  ]);
+  try {
+    await Process.run('powershell.exe', [
+      '-noprofile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-command',
+      script,
+    ]);
+  } catch (_) {}
 }
 
 Future<void> _applyWindows() async {

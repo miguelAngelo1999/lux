@@ -578,6 +578,16 @@ class _ProxyListItemState extends State<ProxyListItem> {
           return;
         }
         if (!mounted) return;
+        if (cert.bumpDetected || _state == TestState.certError) {
+          widget.coreManager?.caTrustGeneration.value++;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: TText('Certificate is already trusted. Proxy is ready.'),
+            ),
+          );
+          _testDelay();
+          return;
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: TText('No intercepting certificate detected')),
         );

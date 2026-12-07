@@ -430,6 +430,8 @@ class _HomeState extends State<Home>
   late final AppLifecycleListener _listener;
   bool _explicitExitRequested = false;
   var needRestart = false;
+  int _powerEpoch = 0;
+  Future<void>? _sleepStopFuture;
   dynamic coreError;
   bool _quickEditMode = false;
   bool _reportedAppStart = false;
@@ -1515,31 +1517,50 @@ class _HomeState extends State<Home>
 
   @override
   onPowerMonitorSleep() async {
+    final epoch = ++_powerEpoch;
     if (Platform.isMacOS) {
-      var isFullScreen = await windowManager.isFullScreen();
-      if (isFullScreen) {
-        await windowManager.setFullScreen(false);
-      }
-    }
-    if (coreManager == null) {
-      return;
-    }
-    var isStarted = await coreManager!.getIsStarted();
-    if (!isStarted) {
-      return;
-    }
-    final setting = await coreManager!.getSetting();
-    if (setting.mode == ProxyMode.tun || setting.mode == ProxyMode.mixed) {
-      coreManager!.cancelNetworkTimers();
-      needRestart = true;
       try {
-        await coreManager!.stop();
-      } catch (e) {
-        appLog('POWER', 'stop on sleep failed: ${CoreManager.formatCoreError(e)}');
+        var isFullScreen = await windowManager.isFullScreen();
+        if (isFullScreen) {
+          await windowManager.setFullScreen(false);
+        }
+      } catch (_) {}
+    }
+    if (coreManager == null || !mounted) {
+      return;
+    }
+    final appState = Provider.of<AppStateModel>(context, listen: false);
+    try {
+      var isStarted = await coreManager!.getIsStarted();
+      if (!isStarted) {
+        return;
       }
-      if (mounted) {
-        Provider.of<AppStateModel>(context, listen: false)
-            .updateIsStarted(false);
+      final setting = await coreManager!.getSetting();
+      if (setting.mode == ProxyMode.tun || setting.mode == ProxyMode.mixed) {
+        coreManager!.cancelNetworkTimers();
+        needRestart = true;
+        final stopFuture = coreManager!.stop().catchError((Object e) {
+          appLog(
+            'POWER',
+            'stop on sleep failed: ${CoreManager.formatCoreError(e)}',
+          );
+        });
+        _sleepStopFuture = stopFuture;
+        try {
+          await stopFuture;
+        } finally {
+          if (identical(_sleepStopFuture, stopFuture)) {
+            _sleepStopFuture = null;
+          }
+        }
+        if (mounted && epoch == _powerEpoch) {
+          appState.updateIsStarted(false);
+        }
+      }
+    } catch (e) {
+      appLog('POWER', 'sleep check failed: ${CoreManager.formatCoreError(e)}');
+      if (appState.userWantsRunning && appState.isStarted) {
+        needRestart = true;
       }
     }
   }
@@ -1547,6 +1568,14 @@ class _HomeState extends State<Home>
   @override
   onPowerMonitorWokeUp() async {
     if (coreManager == null) return;
+    ++_powerEpoch;
+    final pendingSleep = _sleepStopFuture;
+    if (pendingSleep != null) {
+      try {
+        await pendingSleep;
+      } catch (_) {}
+    }
+    if (!mounted) return;
     final appState = Provider.of<AppStateModel>(context, listen: false);
     final wasNeedRestart = needRestart;
     needRestart = false;
@@ -1575,13 +1604,21 @@ class _HomeState extends State<Home>
     if (coreManager == null) {
       return;
     }
+    var stopped = false;
     try {
       var isStarted = await coreManager!.getIsStarted();
       if (isStarted) {
-        await coreManager!.stop();
+        stopped = true;
+        await coreManager!.manualStop();
       }
     } catch (e) {
       appLog('POWER', 'stop on user change failed: ${CoreManager.formatCoreError(e)}');
+    } finally {
+      if (stopped && mounted) {
+        Provider.of<AppStateModel>(context, listen: false)
+            .updateIsStarted(false);
+        unawaited(_refreshTray());
+      }
     }
   }
 
