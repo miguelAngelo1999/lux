@@ -548,14 +548,19 @@ class CoreManager {
   }
 
   Future<void> stop() async {
-    await dio.post('$baseHttpUrl/manager/stop',
+    try {
+      await dio.post(
+        '$baseHttpUrl/manager/stop',
         options: Options(
           sendTimeout: const Duration(seconds: 10),
-          receiveTimeout: const Duration(seconds: 10),
-        ));
-    // Clear the proxy env vars so Node/Electron tools stop trying to route
-    // through a proxy that is no longer running.
-    unawaited(clearProxyEnv());
+          receiveTimeout: Duration(seconds: _isWindows ? 25 : 15),
+        ),
+      );
+    } finally {
+      // Clear the proxy env vars so Node/Electron tools stop trying to route
+      // through a proxy that is no longer running.
+      unawaited(clearProxyEnv());
+    }
   }
 
   static String _proxyModeToWire(ProxyMode mode) {
@@ -869,7 +874,7 @@ class CoreManager {
           await dio.post('$baseHttpUrl/manager/start',
               options: Options(
                 sendTimeout: const Duration(seconds: 10),
-                receiveTimeout: const Duration(seconds: 25),
+                receiveTimeout: Duration(seconds: _isWindows ? 45 : 25),
               ));
           // Refresh OS compatibility metadata so live runtime adaptations
           // (e.g. Wintun -> System Proxy auto-fallback on Windows 7) surface

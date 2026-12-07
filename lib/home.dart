@@ -1532,7 +1532,11 @@ class _HomeState extends State<Home>
     if (setting.mode == ProxyMode.tun || setting.mode == ProxyMode.mixed) {
       coreManager!.cancelNetworkTimers();
       needRestart = true;
-      await coreManager!.stop();
+      try {
+        await coreManager!.stop();
+      } catch (e) {
+        appLog('POWER', 'stop on sleep failed: ${CoreManager.formatCoreError(e)}');
+      }
       if (mounted) {
         Provider.of<AppStateModel>(context, listen: false)
             .updateIsStarted(false);
@@ -1571,9 +1575,13 @@ class _HomeState extends State<Home>
     if (coreManager == null) {
       return;
     }
-    var isStarted = await coreManager!.getIsStarted();
-    if (isStarted) {
-      await coreManager!.stop();
+    try {
+      var isStarted = await coreManager!.getIsStarted();
+      if (isStarted) {
+        await coreManager!.stop();
+      }
+    } catch (e) {
+      appLog('POWER', 'stop on user change failed: ${CoreManager.formatCoreError(e)}');
     }
   }
 
