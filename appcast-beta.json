@@ -1,17 +1,17 @@
 {
-  "version": "1.50.161",
+  "version": "1.50.162",
   "channel": "beta",
-  "notes": "perf(cert): sync CA env on launch, batch launchctl, and auto-clear stale CA badges",
+  "notes": "fix(core): harden sleep/wake power races, user-switch stop, and CA badge sync",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "3675cea2eb40fff86b1d070cddce5e461d179150d5f0f0a4afaef4494eb58af4",
-    "size": 46632349,
-    "version": "1.50.161"
+    "sha256": "bccb7443dbc81933503427134805c72a5b91cc2367c4e12c1d266f1adb4bdf92",
+    "size": 46655107,
+    "version": "1.50.162"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "694f91eda7a152934142e19724064cb0d95560357f710c9c707c45168770d7ac",
-    "size": 26337178,
-    "version": "1.50.161"
+    "sha256": "d69c58c945cfaf4c1c31501a3de0c3af5cd6f06d21a99d7ec130df995a74d344",
+    "size": 26338846,
+    "version": "1.50.162"
   }
 }
