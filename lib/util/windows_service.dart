@@ -367,12 +367,13 @@ class WindowsServiceClient {
 
   /// Asks `LuxCoreService` to spawn the elevated `lux_core.exe` worker on
   /// [port] with [homeDir], [secret], and [userSid] — ZERO UAC prompt.
-  Future<void> startCore({
+  Future<int> startCore({
     required WindowsServiceHealth health,
     required String homeDir,
     required int port,
     required String secret,
     String userSid = '',
+    bool autoStart = false,
   }) async {
     final res = await _dio.post(
       'http://127.0.0.1:${health.port}/start-core',
@@ -381,6 +382,7 @@ class WindowsServiceClient {
         'port': port,
         'secret': secret,
         'userSid': userSid,
+        if (autoStart) 'autoStart': true,
       },
       options: Options(
         headers: {
@@ -393,8 +395,12 @@ class WindowsServiceClient {
     if (res.statusCode != 200) {
       throw CoreRunError('LuxCoreService /start-core returned ${res.statusCode}');
     }
+    final actualPort = (res.data is Map && res.data['port'] is int)
+        ? res.data['port'] as int
+        : port;
     appLog('SERVICE',
-        'LuxCoreService started elevated lux_core.exe on port=$port (pid=${res.data is Map ? res.data['pid'] : '?'})');
+        'LuxCoreService started elevated lux_core.exe on port=$actualPort (pid=${res.data is Map ? res.data['pid'] : '?'})');
+    return actualPort;
   }
 
   /// Best-effort stop of any elevated worker supervised by `LuxCoreService`.

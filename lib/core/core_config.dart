@@ -418,6 +418,17 @@ Future<void> writeTheme(ThemeMode mode) async {
   await _writePrefs(prefs);
 }
 
+Future<bool> readAutoLaunchMigratedV2() async {
+  final prefs = await _readPrefs();
+  return prefs['autoLaunchMigratedV2'] == true;
+}
+
+Future<void> writeAutoLaunchMigratedV2(bool value) async {
+  final prefs = await _readPrefs();
+  prefs['autoLaunchMigratedV2'] = value;
+  await _writePrefs(prefs);
+}
+
 Future<String> getAppVersionString() async {
   try {
     return (await PackageInfo.fromPlatform()).version;

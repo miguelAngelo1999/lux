@@ -26,9 +26,16 @@ import 'package:yaml/yaml.dart';
 /// /Applications: both cores read and rewrite the same rules and proxies, and
 /// a test run can leave the installed app stopped with the system proxy still
 /// pointing at a port nothing listens on, which takes the machine offline.
+String? _cachedHomeDir;
+
 Future<String> getHomeDir() async {
-  PackageInfo packageInfo = await PackageInfo.fromPlatform();
-  final Directory appDocumentsDir = await getApplicationSupportDirectory();
+  if (_cachedHomeDir != null) return _cachedHomeDir!;
+  final results = await Future.wait<Object>([
+    PackageInfo.fromPlatform(),
+    getApplicationSupportDirectory(),
+  ]);
+  final packageInfo = results[0] as PackageInfo;
+  final appDocumentsDir = results[1] as Directory;
   final Version currentVersion = Version.parse(packageInfo.version);
   final suffix = kReleaseMode ? '' : '-dev';
   final dir = path.join(appDocumentsDir.path, '${currentVersion.major}.0$suffix');
@@ -38,6 +45,7 @@ Future<String> getHomeDir() async {
   if (Platform.isWindows) {
     _migrateWindowsConfigDir(dir, suffix);
   }
+  _cachedHomeDir = dir;
   return dir;
 }
 
@@ -145,22 +153,198 @@ String extractErrorMessage(dynamic e) {
 }
 
 Future<void> setAutoConnect(CoreManager? coreManager) async {
+  if (coreManager == null) return;
   var isAutoConnect = await readAutoConnect();
-  if (isAutoConnect) {
-    try {
-      await Future.delayed(const Duration(seconds: 2));
-      await coreManager?.start();
+  if (!isAutoConnect) return;
+
+  coreManager.appState.userWantsRunning = true;
+  try {
+    // If lux_core already started the tunnel in-process via -auto_start (or
+    // LuxCoreService logon pre-start), adopt it immediately without a duplicate
+    // POST /manager/start.
+    final status = await coreManager.getManagerStatus().catchError(
+      (_) => (isStarted: false, isTransitioning: false),
+    );
+    if (status.isStarted) {
+      coreManager.appState.updateIsStarted(true);
+      coreManager.onConnectionStateChanged?.call();
       notifier.show(tr().connectOnOpenMsg);
-    } catch (e) {
-      final msg = extractErrorMessage(e);
-      notifier.show(tr().connectOnOpenErrMsg(msg));
+      return;
     }
+    await coreManager.start();
+    coreManager.appState.updateIsStarted(true);
+    coreManager.onConnectionStateChanged?.call();
+    notifier.show(tr().connectOnOpenMsg);
+  } catch (e) {
+    // Boot/login race: Wi-Fi or NIC may still be associating. Mark
+    // pausedForNoNetwork so connectivity change / auto-resume reconnects as
+    // soon as the interface comes up instead of waiting for the 30s watchdog.
+    coreManager.appState.userWantsRunning = true;
+    coreManager.appState.pausedForNoNetwork = true;
+    final msg = extractErrorMessage(e);
+    notifier.show(tr().connectOnOpenErrMsg(msg));
   }
+}
+
+Future<bool> _hasWindowsLuxAppTask() async {
+  try {
+    final res = await Process.run(
+      'schtasks',
+      ['/query', '/tn', 'LuxApp'],
+      runInShell: false,
+    );
+    return res.exitCode == 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+void _deleteWindowsRunKeys() {
+  if (!Platform.isWindows) return;
+  try {
+    final key = Registry.openPath(
+      RegistryHive.currentUser,
+      path: r'Software\Microsoft\Windows\CurrentVersion\Run',
+      desiredAccessRights: AccessRights.writeOnly,
+    );
+    for (final name in ['lux', 'Lux']) {
+      try {
+        key.deleteValue(name);
+      } catch (_) {}
+    }
+    key.close();
+  } catch (_) {}
+}
+
+String _escapeXml(String s) => s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+
+Future<bool> _createWindowsLuxAppTask(String exePath) async {
+  final user = Platform.environment['USERNAME'] ?? '';
+  final domain = Platform.environment['USERDOMAIN'] ?? '';
+  final userId = domain.isNotEmpty && user.isNotEmpty ? '$domain\\$user' : user;
+  if (userId.isEmpty) return false;
+
+  final xml = '''<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Lux proxy — start first at logon</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>${_escapeXml(userId)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>${_escapeXml(exePath)}</Command><Arguments>$launchFromStartupArg</Arguments></Exec></Actions>
+</Task>''';
+
+  final tmpFile = File(path.join(Directory.systemTemp.path, 'luxapp_task.xml'));
+  try {
+    // Write UTF-16LE with BOM so schtasks /xml parses non-ASCII usernames safely.
+    final codeUnits = xml.codeUnits;
+    final bytes = <int>[0xFF, 0xFE];
+    for (final cu in codeUnits) {
+      bytes.add(cu & 0xFF);
+      bytes.add((cu >> 8) & 0xFF);
+    }
+    await tmpFile.writeAsBytes(bytes, flush: true);
+    final res = await Process.run(
+      'schtasks',
+      ['/create', '/tn', 'LuxApp', '/xml', tmpFile.path, '/f'],
+      runInShell: false,
+    );
+    return res.exitCode == 0;
+  } catch (_) {
+    return false;
+  } finally {
+    try {
+      if (await tmpFile.exists()) await tmpFile.delete();
+    } catch (_) {}
+  }
+}
+
+Future<void> _deleteWindowsLuxAppTask() async {
+  try {
+    await Process.run(
+      'schtasks',
+      ['/delete', '/tn', 'LuxApp', '/f'],
+      runInShell: false,
+    );
+  } catch (_) {}
+}
+
+Future<bool> _hasLegacyAutoLaunchEntry() async {
+  if (Platform.isMacOS) {
+    final home = Platform.environment['HOME'] ?? '';
+    if (home.isEmpty) return false;
+    final legacyBoot = File('$home/Library/LaunchAgents/io.github.lux.boot.plist');
+    final canonical = File('$home/Library/LaunchAgents/com.github.igoogolx.lux.login.plist');
+    return await legacyBoot.exists() || await canonical.exists();
+  }
+  if (Platform.isWindows) {
+    return await _hasWindowsLuxAppTask();
+  }
+  return false;
 }
 
 Future<void> setAutoLaunch(CoreManager? coreManager) async {
   try {
     var isAutoLaunch = await readAutoLaunch();
+
+    // One-time v2 migration: legacy installers created LuxApp (Windows) or
+    // io.github.lux.boot.plist (macOS) even when config.json had autoLaunch=false.
+    // Preserve that behavior once so upgrading users don't lose boot startup.
+    if (!isAutoLaunch && coreManager != null) {
+      final migrated = await readAutoLaunchMigratedV2();
+      if (!migrated) {
+        await writeAutoLaunchMigratedV2(true);
+        if (await _hasLegacyAutoLaunchEntry()) {
+          try {
+            final setting = await coreManager.getSetting();
+            if (!setting.autoLaunch) {
+              await coreManager.saveSetting(setting.copyWith(autoLaunch: true));
+              isAutoLaunch = true;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (Platform.isWindows) {
+      // Remove legacy HKCU\Run\lux so it never double-launches alongside LuxApp.
+      _deleteWindowsRunKeys();
+      final hasTask = await _hasWindowsLuxAppTask();
+      if (isAutoLaunch) {
+        final created = await _createWindowsLuxAppTask(Platform.resolvedExecutable);
+        if (!created) {
+          // Corporate GPO fallback when Task Scheduler creation is restricted.
+          PackageInfo packageInfo = await PackageInfo.fromPlatform();
+          launchAtStartup.setup(
+            appName: packageInfo.appName,
+            appPath: Platform.resolvedExecutable,
+            args: [launchFromStartupArg],
+          );
+          if (!await launchAtStartup.isEnabled()) {
+            await launchAtStartup.enable();
+          }
+        }
+      } else if (hasTask) {
+        await _deleteWindowsLuxAppTask();
+      }
+      return;
+    }
+
     PackageInfo packageInfo = await PackageInfo.fromPlatform();
     launchAtStartup.setup(
       appName: packageInfo.appName,
@@ -286,18 +470,27 @@ String formatBytes(int bytes) {
   return '${value.toStringAsFixed(fixedNum)} $unit';
 }
 
+String? _cachedAppVersion;
+
 Future<String> getAppVersion() async {
+  if (_cachedAppVersion != null) return _cachedAppVersion!;
+  if (kReleaseMode) {
+    final packageInfo = await PackageInfo.fromPlatform();
+    _cachedAppVersion = packageInfo.version;
+    return _cachedAppVersion!;
+  }
   try {
     String pubspec = File(Paths.pubspec).readAsStringSync();
     final parsed = loadYaml(pubspec);
     if (parsed['version'] is String) {
-      final version = parsed['version'] as String;
-      return version;
+      _cachedAppVersion = parsed['version'] as String;
+      return _cachedAppVersion!;
     }
     throw "invalid version";
   } catch (e) {
     PackageInfo packageInfo = await PackageInfo.fromPlatform();
-    return packageInfo.version;
+    _cachedAppVersion = packageInfo.version;
+    return _cachedAppVersion!;
   }
 }
 

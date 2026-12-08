@@ -61,9 +61,9 @@ Future<void> applyCaEnv() async {
   if (ca == null) return;
   try {
     if (Platform.isMacOS) {
-      await Future.wait([
-        for (final key in allCaEnvKeys)
-          Process.run('/bin/launchctl', ['setenv', key, ca]),
+      await Process.run('/bin/launchctl', [
+        'setenv',
+        for (final key in allCaEnvKeys) ...[key, ca],
       ]);
     } else if (Platform.isWindows) {
       final vars = <String, String?>{for (final k in allCaEnvKeys) k: ca};
@@ -206,9 +206,9 @@ Future<void> _applyMacOS() async {
       for (final key in allCaEnvKeys) key: ca,
   };
   try {
-    await Future.wait([
-      for (final e in vars.entries)
-        Process.run('/bin/launchctl', ['setenv', e.key, e.value]),
+    await Process.run('/bin/launchctl', [
+      'setenv',
+      for (final e in vars.entries) ...[e.key, e.value],
     ]);
   } catch (_) {}
 }
@@ -222,9 +222,7 @@ Future<void> _clearMacOS() async {
     if (ca == null) ...allCaEnvKeys,
   ];
   try {
-    await Future.wait([
-      for (final k in keys) Process.run('/bin/launchctl', ['unsetenv', k]),
-    ]);
+    await Process.run('/bin/launchctl', ['unsetenv', ...keys]);
   } catch (_) {}
 }
 

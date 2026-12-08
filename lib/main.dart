@@ -112,8 +112,8 @@ void main(List<String> args) async {
         );
       }
       windowManager.center();
-      var isLaunchFromStartUp =
-          Platform.isWindows && args.contains(launchFromStartupArg);
+      var isLaunchFromStartUp = (Platform.isWindows || Platform.isMacOS) &&
+          args.contains(launchFromStartupArg);
       if (!isLaunchFromStartUp) {
         windowManager.show();
       } else {
@@ -121,11 +121,19 @@ void main(List<String> args) async {
       }
     });
 
-    final theme = await readTheme();
-    final clientMode = await readClientMode();
-    final defaultLocaleValue = await getLocale();
-    final advancedMode = await readAdvancedMode();
-    final visualEffectsMode = await readVisualEffectsMode();
+    final (
+      theme,
+      clientMode,
+      defaultLocaleValue,
+      advancedMode,
+      visualEffectsMode,
+    ) = await (
+      readTheme(),
+      readClientMode(),
+      getLocale(),
+      readAdvancedMode(),
+      readVisualEffectsMode(),
+    ).wait;
 
     ErrorWidget.builder = (FlutterErrorDetails details) {
       return ReleaseModeErrorWidget(details: details);

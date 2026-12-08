@@ -32,6 +32,8 @@ class ProcessManager {
   final bool _isWindows;
   final WindowsServiceClient? _serviceClient;
   final bool _useWindowsService;
+  final bool skipInitialPortScan;
+  WindowsServiceHealth? _cachedReadyService;
 
   ProcessManager(
     this.path,
@@ -41,21 +43,23 @@ class ProcessManager {
     bool? isWindowsOverride,
     WindowsServiceClient? serviceClient,
     bool useWindowsService = true,
+    this.skipInitialPortScan = false,
   })  : _runProcess = runProcess ?? _defaultRunProcess,
         _isWindows = isWindowsOverride ?? Platform.isWindows,
         _serviceClient = serviceClient,
         _useWindowsService = useWindowsService;
 
-  WindowsServiceClient get _windowsService =>
+  late final WindowsServiceClient _windowsService =
       _serviceClient ?? WindowsServiceClient(runProcess: _runProcess);
 
   @visibleForTesting
-  static ({String homeDir, int port, String secret})? parseCoreArgs(
+  static ({String homeDir, int port, String secret, bool autoStart})? parseCoreArgs(
     List<String> args,
   ) {
     String homeDir = '';
     int port = 0;
     String secret = '';
+    bool autoStart = false;
     for (final raw in args) {
       final a = raw.trim();
       if (a.startsWith('-home_dir=')) {
@@ -68,12 +72,14 @@ class ProcessManager {
         port = int.tryParse(a.substring('-port='.length).trim()) ?? 0;
       } else if (a.startsWith('-secret=')) {
         secret = a.substring('-secret='.length).trim();
+      } else if (a == '-auto_start' || a == '-auto_start=true') {
+        autoStart = true;
       }
     }
     if (homeDir.isEmpty || port < 1024 || secret.isEmpty) {
       return null;
     }
-    return (homeDir: homeDir, port: port, secret: secret);
+    return (homeDir: homeDir, port: port, secret: secret, autoStart: autoStart);
   }
 
   /// Returns true when `LuxCoreService` is installed, running, and matches
@@ -82,6 +88,7 @@ class ProcessManager {
   Future<bool> isWindowsServiceReady() async {
     if (!_isWindows || !_useWindowsService) return false;
     final ready = await _windowsService.getReadyUpToDateService(path);
+    _cachedReadyService = ready;
     return ready != null;
   }
 
@@ -184,10 +191,24 @@ class ProcessManager {
       // again on restarts, reboots, or System -> Mixed/TUN mode switches.
       if (needElevate && _useWindowsService && parsed != null) {
         final svc = _windowsService;
-        final userSid = await svc.getCurrentUserSid();
+        final cachedReady = _cachedReadyService;
+        _cachedReadyService = null;
+
+        late final String userSid;
+        late final WindowsServiceHealth? ready;
+        if (cachedReady != null) {
+          userSid = await svc.getCurrentUserSid();
+          ready = cachedReady;
+        } else {
+          final results = await Future.wait<Object?>([
+            svc.getCurrentUserSid(),
+            svc.getReadyUpToDateService(path),
+          ]);
+          userSid = results[0] as String;
+          ready = results[1] as WindowsServiceHealth?;
+        }
 
         // Fast path: service already installed, running, and matches our core hash.
-        final ready = await svc.getReadyUpToDateService(path);
         if (ready != null) {
           try {
             appLog('CORE',
@@ -198,6 +219,7 @@ class ProcessManager {
               port: parsed.port,
               secret: parsed.secret,
               userSid: userSid,
+              autoStart: parsed.autoStart,
             );
             return;
           } catch (e) {
@@ -216,6 +238,7 @@ class ProcessManager {
             port: parsed.port,
             secret: parsed.secret,
             userSid: userSid,
+            autoStart: parsed.autoStart,
           );
           return;
         } on CoreElevationCancelledError {
@@ -283,7 +306,8 @@ class ProcessManager {
             : 'Failed to start lux_core (exit code ${result.exitCode})',
       );
     } else {
-      bool freshElevation = false;
+      bool useSudoReal = false;
+      bool freshlyPrompted = false;
       if (!kDebugMode) {
         DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
         MacOsDeviceInfo macOsInfo = await deviceInfo.macOsInfo;
@@ -294,42 +318,47 @@ class ProcessManager {
             await verifyCoreBinary(path);
           }
           var i10nLabel = await getInitI10nLabel();
-          var code = await elevate(path, i10nLabel.macOSElevateServiceInfo);
-          if (code != 0) {
+          var res = await elevateWithStatus(path, i10nLabel.macOSElevateServiceInfo);
+          if (res.code != 0) {
             telem.telemetryError('elevation-failed',
-                'elevate returned $code', extra: {'path': path});
-            throw CoreRunError("fail to elevate core, code: $code");
+                'elevate returned ${res.code}', extra: {'path': path});
+            throw CoreRunError("fail to elevate core, code: ${res.code}");
           }
-          freshElevation = true;
+          useSudoReal = true;
+          freshlyPrompted = res.prompted;
         }
       }
-      // Kill any stale lux_core holding the port before starting a new one.
-      // Prevents "bind: address already in use" and multi-instance conflicts.
-      try {
-        final portArg = args.firstWhere(
-            (a) => a.startsWith('-port='), orElse: () => '-port=8000');
-        final port = portArg.split('=').last.trim();
-        final check = await Process.run('lsof', ['-ti', ':$port']);
-        final pids = (check.stdout as String)
-            .split('\n')
-            .map((s) => s.trim())
-            .where((s) => s.isNotEmpty)
-            .toList();
-        for (final pid in pids) {
-          await Process.run('kill', ['-9', pid]);
-        }
-        if (pids.isNotEmpty) {
-          await Future.delayed(const Duration(milliseconds: 300));
-        }
-      } catch (_) {}
+      // Kill any stale lux_core holding the port before starting a new one
+      // (skipped on initial launch when findAvailablePort just verified the port).
+      if (!skipInitialPortScan) {
+        try {
+          final portArg = args.firstWhere(
+              (a) => a.startsWith('-port='), orElse: () => '-port=8000');
+          final port = portArg.split('=').last.trim();
+          final check = await Process.run('lsof', ['-ti', ':$port']);
+          final pids = (check.stdout as String)
+              .split('\n')
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
+          for (final pid in pids) {
+            await Process.run('kill', ['-9', pid]);
+          }
+          if (pids.isNotEmpty) {
+            await Future.delayed(const Duration(milliseconds: 300));
+          }
+        } catch (_) {}
+      }
 
-      // After fresh elevation, the wrapper script now calls sudo on lux_core_real.
-      // Give sudoers a moment to register the new entry, then start via sudo
-      // directly (bypass wrapper) to avoid race conditions on first launch.
-      if (freshElevation) {
-        await Future.delayed(const Duration(milliseconds: 500));
+      // After fresh interactive elevation, give sudoers a brief moment to
+      // register. When already configured (prompted == false), start immediately
+      // with sudo -n to save 500ms+ on every boot/launch.
+      if (useSudoReal) {
+        if (freshlyPrompted) {
+          await Future.delayed(const Duration(milliseconds: 500));
+        }
         final realPath = '${path}_real';
-        process = await Process.start('sudo', [realPath, ...args]);
+        process = await Process.start('sudo', ['-n', realPath, ...args]);
       } else {
         process = await Process.start(path, args);
       }

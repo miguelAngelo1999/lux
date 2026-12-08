@@ -4,51 +4,67 @@ import ServiceManagement
 import window_manager
 
 /// Built-in Launch-at-Login helper supporting macOS 11 Big Sur through macOS 26 Tahoe
-/// without external SPM dependencies:
-/// - macOS 13+: uses `SMAppService.mainApp`
-/// - macOS 11–12: manages a user LaunchAgent plist at
-///   `~/Library/LaunchAgents/com.github.igoogolx.lux.login.plist`
+/// without external SPM dependencies.
+///
+/// Uses a unified user LaunchAgent at
+/// `~/Library/LaunchAgents/com.github.igoogolx.lux.login.plist` with
+/// `RunAtLoad: true`, `ProcessType: Interactive`, and `LimitLoadToSessionType: Aqua`
+/// so `launchd` starts Lux at the very beginning of `gui/<uid>` bootstrap — before
+/// `loginwindow` restores other user apps and before `SMAppService.mainApp` Login Items.
 private enum LuxLaunchAtLogin {
   private static let agentLabel = "com.github.igoogolx.lux.login"
+  private static let legacyBootLabel = "io.github.lux.boot"
 
-  private static var agentURL: URL {
-    let home = FileManager.default.homeDirectoryForCurrentUser
-    return home
+  private static var launchAgentsDir: URL {
+    FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent("Library", isDirectory: true)
       .appendingPathComponent("LaunchAgents", isDirectory: true)
-      .appendingPathComponent("\(agentLabel).plist", isDirectory: false)
+  }
+
+  private static var agentURL: URL {
+    launchAgentsDir.appendingPathComponent("\(agentLabel).plist", isDirectory: false)
+  }
+
+  private static var legacyBootURL: URL {
+    launchAgentsDir.appendingPathComponent("\(legacyBootLabel).plist", isDirectory: false)
+  }
+
+  private static func cleanupLegacyEntries() {
+    try? FileManager.default.removeItem(at: legacyBootURL)
+    if #available(macOS 13.0, *) {
+      if SMAppService.mainApp.status == .enabled {
+        try? SMAppService.mainApp.unregister()
+      }
+    }
   }
 
   static var isEnabled: Bool {
     get {
-      if #available(macOS 13.0, *) {
-        return SMAppService.mainApp.status == .enabled
+      guard FileManager.default.fileExists(atPath: agentURL.path),
+            let data = try? Data(contentsOf: agentURL),
+            let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+            (plist["ProcessType"] as? String) == "Interactive",
+            let args = plist["ProgramArguments"] as? [String],
+            args.contains("launch_from_startup") else {
+        return false
       }
-      return FileManager.default.fileExists(atPath: agentURL.path)
+      return true
     }
     set {
-      if #available(macOS 13.0, *) {
-        do {
-          if newValue {
-            try SMAppService.mainApp.register()
-          } else {
-            try SMAppService.mainApp.unregister()
-          }
-        } catch {
-          NSLog("[LuxLaunchAtLogin] SMAppService error: %@", error.localizedDescription)
-        }
-        return
-      }
-      // macOS 11–12 fallback via user LaunchAgent plist
       let fm = FileManager.default
       let url = agentURL
+      cleanupLegacyEntries()
       if newValue {
         let exePath = Bundle.main.executablePath ?? "/Applications/Lux.app/Contents/MacOS/Lux"
+        let bundleId = Bundle.main.bundleIdentifier ?? "com.github.igoogolx.lux"
         let plist: [String: Any] = [
           "Label": agentLabel,
-          "ProgramArguments": [exePath],
+          "AssociatedBundleIdentifiers": [bundleId],
+          "ProgramArguments": [exePath, "launch_from_startup"],
           "RunAtLoad": true,
           "KeepAlive": false,
+          "ProcessType": "Interactive",
+          "LimitLoadToSessionType": "Aqua",
         ]
         do {
           try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

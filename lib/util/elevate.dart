@@ -78,11 +78,16 @@ Future<bool> _isWrapped(String corePath) async {
 /// invoking user is typically in `staff`, not `wheel`. Dropping those bits is
 /// what produces "Permission denied" at exec time.
 Future<int> elevate(String path, message) async {
+  final res = await elevateWithStatus(path, message);
+  return res.code;
+}
+
+Future<({int code, bool prompted})> elevateWithStatus(String path, message) async {
   appLog('CORE', 'elevate() checking wrapper and sudoers...');
   if (await _isWrapped(path) && await _isSudoersConfigured()) {
     appLog('CORE', 'elevate() fast path — already configured');
     debugPrint('Elevation already configured via sudoers, skipping prompt.');
-    return 0;
+    return (code: 0, prompted: false);
   }
   appLog('CORE', 'elevate() running osascript setup prompt');
 
@@ -175,5 +180,5 @@ fi
   } catch (_) {}
 
   appLog('CORE', 'elevate() setup exited $code');
-  return code;
+  return (code: code, prompted: true);
 }

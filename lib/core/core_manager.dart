@@ -19,6 +19,7 @@ import '../tr.dart';
 import '../util/cert_trust.dart';
 import '../util/notifier.dart';
 import '../util/telemetry.dart' as telem;
+import '../util/utils.dart';
 import 'core_config.dart';
 
 Future<int> findAvailablePort(int startPort, int endPort) async {
@@ -99,6 +100,8 @@ class CoreManager {
   bool get isRestartingCore => _isRestartingCore;
   bool _isStartingCore = false;
   bool get isStartingCore => _isStartingCore;
+  bool _isStoppingCore = false;
+  bool get isStoppingCore => _isStoppingCore;
 
   /// True only while an interactive Windows UAC prompt is actively expected
   /// during startup (never set on the zero-UAC `LuxCoreService` fast path).
@@ -435,7 +438,7 @@ class CoreManager {
         // bounded timeout.
         await start();
       } else {
-        await manualStop().timeout(const Duration(seconds: 30));
+        await manualStop().timeout(const Duration(seconds: 35));
       }
       succeeded = true;
     } catch (e) {
@@ -456,6 +459,8 @@ class CoreManager {
 
   Future<void> makeRequestUntilSuccess(String url) async {
     final stopwatch = Stopwatch()..start();
+    var delayMs = 20;
+    final maxDelayMs = _pingRetryDelay.inMilliseconds.clamp(20, 5000);
 
     while (stopwatch.elapsed < _pingTimeout) {
       try {
@@ -476,7 +481,8 @@ class CoreManager {
       if (stopwatch.elapsed >= _pingTimeout) {
         break;
       }
-      await Future.delayed(_pingRetryDelay);
+      await Future.delayed(Duration(milliseconds: delayMs));
+      delayMs = (delayMs * 2).clamp(20, maxDelayMs);
     }
 
     throw Exception('timeout');
@@ -548,15 +554,17 @@ class CoreManager {
   }
 
   Future<void> stop() async {
+    _isStoppingCore = true;
     try {
       await dio.post(
         '$baseHttpUrl/manager/stop',
         options: Options(
           sendTimeout: const Duration(seconds: 10),
-          receiveTimeout: Duration(seconds: _isWindows ? 25 : 15),
+          receiveTimeout: const Duration(seconds: 25),
         ),
       );
     } finally {
+      _isStoppingCore = false;
       // Clear the proxy env vars so Node/Electron tools stop trying to route
       // through a proxy that is no longer running.
       unawaited(clearProxyEnv());
@@ -803,7 +811,7 @@ class CoreManager {
               '$baseHttpUrl/manager/start',
               options: Options(
                 sendTimeout: const Duration(seconds: 10),
-                receiveTimeout: const Duration(seconds: 15),
+                receiveTimeout: const Duration(seconds: 25),
               ),
             );
             appState.updateIsStarted(true);
@@ -874,7 +882,7 @@ class CoreManager {
           await dio.post('$baseHttpUrl/manager/start',
               options: Options(
                 sendTimeout: const Duration(seconds: 10),
-                receiveTimeout: Duration(seconds: _isWindows ? 45 : 25),
+                receiveTimeout: const Duration(seconds: 45),
               ));
           // Refresh OS compatibility metadata so live runtime adaptations
           // (e.g. Wintun -> System Proxy auto-fallback on Windows 7) surface
@@ -1160,17 +1168,25 @@ class CoreManager {
     }
   }
 
-  Future<bool> getIsStarted() async {
+  Future<({bool isStarted, bool isTransitioning})> getManagerStatus() async {
     final managerRes = await _healthDio.get('$baseHttpUrl/manager',
         options: Options(
           sendTimeout: const Duration(seconds: 5),
           receiveTimeout: const Duration(seconds: 6),
         ));
-    var isStarted = managerRes.data['isStarted'];
-    if (isStarted is bool) {
-      return isStarted;
+    final data = managerRes.data;
+    if (data is Map) {
+      return (
+        isStarted: data['isStarted'] == true,
+        isTransitioning: data['isTransitioning'] == true,
+      );
     }
-    return false;
+    return (isStarted: false, isTransitioning: false);
+  }
+
+  Future<bool> getIsStarted() async {
+    final status = await getManagerStatus();
+    return status.isStarted;
   }
 
   Future<String> getCurProxyInfo() async {
@@ -1657,7 +1673,7 @@ class CoreManager {
     await coreProcess?.run();
     await ping();
     unawaited(_syncInitialCaEnv());
-    await refreshOsCompat();
+    unawaited(refreshOsCompat());
     coreGeneration.value++;
     onReady();
   }
@@ -1902,12 +1918,14 @@ class CoreManager {
     // must be applied with a stop→start while running — otherwise it silently
     // does nothing until a full app restart.
     final prevMode = raw['mode'] as String?;
+    final prevAutoLaunch = raw['autoLaunch'] as bool?;
     final newMode = setting.mode == ProxyMode.tun
         ? 'tun'
         : setting.mode == ProxyMode.system
             ? 'system'
             : 'mixed';
     final modeChanged = prevMode != null && prevMode != newMode;
+    final autoLaunchChanged = prevAutoLaunch != setting.autoLaunch;
 
     // Only update fields the settings page manages
     raw['mode'] = newMode;
@@ -1949,6 +1967,9 @@ class CoreManager {
 
     await dio.put('$baseHttpUrl/setting', data: raw);
     telem.setTelemetryProxyPort(setting.localServerPort);
+    if (autoLaunchChanged) {
+      await setAutoLaunch(this);
+    }
 
     // Apply a mode change live: if the core is running, restart the tunnel so
     // the old mode tears down (TUN device / system-proxy restored) and the new

@@ -21,6 +21,7 @@ import 'package:lux/util/updater.dart'
     show checkForUpdate, showUpdateConfirmDialog, updateStateNotifier;
 import 'package:flutter/services.dart';
 import 'package:lux/util/process_manager.dart';
+import 'package:lux/util/windows_service.dart';
 import 'package:lux/widget/error/core_run_error_handler.dart';
 import 'package:lux/widget/quick_edit_window.dart';
 import 'package:lux/widget/proxy_edit_dialog.dart';
@@ -107,13 +108,15 @@ class WatchdogController {
     DateTime Function()? now,
     void Function(String msg)? showNotification,
     VoidCallback? onRecovered,
+    bool Function()? isSystemSleeping,
   })  : _checkConnectivity =
             checkConnectivity ?? (() => Connectivity().checkConnectivity()),
         _retryDelayBase = retryDelayBase,
         _captivePortalMaxPause = captivePortalMaxPause,
         _now = now ?? DateTime.now,
         _showNotification = showNotification,
-        _onRecovered = onRecovered;
+        _onRecovered = onRecovered,
+        _isSystemSleeping = isSystemSleeping;
 
   final Future<List<ConnectivityResult>> Function() _checkConnectivity;
   final Duration _retryDelayBase;
@@ -121,6 +124,7 @@ class WatchdogController {
   final DateTime Function() _now;
   final void Function(String msg)? _showNotification;
   final VoidCallback? _onRecovered;
+  final bool Function()? _isSystemSleeping;
 
   int restartFails = 0;
   static const int maxRestarts = 3;
@@ -169,8 +173,11 @@ class WatchdogController {
 
   Future<void> _tickInner(CoreManager coreManager, AppStateModel appState) async {
     if (!appState.userWantsRunning) return;
-    if (coreManager.isRestartingCore || coreManager.isStartingCore) {
-      appLog('WATCHDOG', 'core start/restart in progress — skipping tick');
+    if (coreManager.isRestartingCore ||
+        coreManager.isStartingCore ||
+        coreManager.isStoppingCore ||
+        (_isSystemSleeping?.call() ?? false)) {
+      appLog('WATCHDOG', 'core start/stop/sleep transition in progress — skipping tick');
       return;
     }
     if (await _isCaptivePortalStillActive(coreManager, appState)) {
@@ -199,7 +206,12 @@ class WatchdogController {
     bool coreProcessAlive = true;
     bool isStarted = false;
     try {
-      isStarted = await coreManager.getIsStarted();
+      final status = await coreManager.getManagerStatus();
+      if (status.isTransitioning) {
+        appLog('WATCHDOG', 'core manager is transitioning — skipping tick');
+        return;
+      }
+      isStarted = status.isStarted;
     } catch (e) {
       // Confirm via lightweight /ping before declaring the daemon dead: a
       // transient busy period must not cause the watchdog to kill a healthy core.
@@ -430,6 +442,7 @@ class _HomeState extends State<Home>
   late final AppLifecycleListener _listener;
   bool _explicitExitRequested = false;
   var needRestart = false;
+  bool _isSystemSleeping = false;
   int _powerEpoch = 0;
   Future<void>? _sleepStopFuture;
   dynamic coreError;
@@ -451,6 +464,8 @@ class _HomeState extends State<Home>
     onRecovered: () {
       if (mounted) _refreshTray();
     },
+    isSystemSleeping: () =>
+        _isSystemSleeping || _sleepStopFuture != null || needRestart,
   );
   // Mirrors AppStateModel.isStarted so the tray tooltip can be refreshed the
   // moment the live connection state changes (auto-connect, watchdog restart,
@@ -642,45 +657,57 @@ class _HomeState extends State<Home>
     appState.addListener(_onAppStateChanged);
     updateStateNotifier.addListener(_onUpdateStateChanged);
     notifier.onUpdateNotificationTap = _handleUpdateNotificationTap;
-    await windowManager.setPreventClose(true);
+    unawaited(windowManager.setPreventClose(true));
     var corePath = path.join(Paths.assetsBin.path, LuxCoreName.name);
-    var curHomeDir = await getHomeDir();
-    await initAppLog(curHomeDir);
-    appLog('APP', 'init started homeDir=$curHomeDir');
 
-    // Translations are needed before the first frame that uses TText, and the
-    // load is a single bundled asset read.
-    await TranslationCache.load();
+    // Resolve boot-critical values in parallel so lux_core spawns as early as
+    // possible after OS login (before other apps start making network requests).
+    WindowsServiceClient? winSvcClient;
+    Future<WindowsServiceHealth?>? winSvcReadyFuture;
+    if (Platform.isWindows) {
+      winSvcClient = WindowsServiceClient();
+      winSvcReadyFuture = winSvcClient
+          .getReadyUpToDateService(corePath)
+          .catchError((_) => null);
+    }
 
-    // Basic usage reporting ("ops") is on by default (never websites or
-    // domains); when a user explicitly chooses "off", do not generate a device
-    // id or send anything.
-    final telemetryLevelStr = await readTelemetryLevel();
-    final telemetryLevel = telem.telemetryLevelFromString(telemetryLevelStr);
-    final telemetryUuid = telemetryLevel == telem.TelemetryLevel.off
-        ? (await readTelemetryUuidIfExists() ?? '')
-        : await readOrCreateTelemetryUuid();
-    await telem.initTelemetry(
-      uuid: telemetryUuid,
-      level: telemetryLevel,
-    );
+    final bootResults = await Future.wait<Object?>([
+      getHomeDir(),
+      readOrCreateApiSecret(),
+      getAppVersion(),
+      TranslationCache.load(),
+      if (winSvcReadyFuture != null) winSvcReadyFuture,
+    ]);
+    var curHomeDir = bootResults[0] as String;
+    var secret = bootResults[1] as String;
+    final Version currentVersion = Version.parse(bootResults[2] as String);
+    final winSvcHealth =
+        winSvcReadyFuture != null ? bootResults[4] as WindowsServiceHealth? : null;
 
-    final port = await findAvailablePort(8000, 9000);
-    // Stable across restarts on purpose. See readOrCreateApiSecret.
-    var secret = await readOrCreateApiSecret();
-    final Version currentVersion = Version.parse(await getAppVersion());
+    unawaited(initAppLog(curHomeDir).then((_) {
+      appLog('APP', 'init started homeDir=$curHomeDir');
+    }));
+
+    // Adopt a pre-started LuxCoreService worker's port if it is already running
+    // from WTS_SESSION_LOGON; otherwise pick a fresh local port.
+    final int port =
+        (winSvcHealth != null && winSvcHealth.running && winSvcHealth.corePort >= 1024)
+            ? winSvcHealth.corePort
+            : await findAvailablePort(8000, 9000);
+
     var needElevate = true;
     var homeDirArg = '-home_dir=$curHomeDir';
     if (Platform.isWindows) {
       homeDirArg = '-home_dir="$curHomeDir"';
-      // Elevate once via LuxCoreService regardless of saved proxyMode
-      // (including System mode) so UWP/Store apps and Mixed/TUN work cleanly;
-      // CoreManager.startInitialCore() handles zero-UAC fast path and graceful
-      // non-elevated System fallback if UAC is cancelled or previously declined.
       needElevate = true;
     }
     final process = ProcessManager(
-        corePath, [homeDirArg, '-port=$port', '-secret=$secret'], needElevate);
+      corePath,
+      [homeDirArg, '-port=$port', '-secret=$secret', '-auto_start'],
+      needElevate,
+      serviceClient: winSvcClient,
+      skipInitialPortScan: true,
+    );
     var curBaseUrl = '127.0.0.1:$port';
     var curHttpUrl = 'http://$curBaseUrl';
     var curUrlStr =
@@ -739,6 +766,19 @@ class _HomeState extends State<Home>
       }
     });
     _launchCore();
+
+    // Initialize telemetry concurrently so disk/UUID reads never delay lux_core.
+    unawaited(() async {
+      final telemetryLevelStr = await readTelemetryLevel();
+      final telemetryLevel = telem.telemetryLevelFromString(telemetryLevelStr);
+      final telemetryUuid = telemetryLevel == telem.TelemetryLevel.off
+          ? (await readTelemetryUuidIfExists() ?? '')
+          : await readOrCreateTelemetryUuid();
+      await telem.initTelemetry(
+        uuid: telemetryUuid,
+        level: telemetryLevel,
+      );
+    }());
   }
 
   void _launchCore() {
@@ -1518,6 +1558,7 @@ class _HomeState extends State<Home>
   @override
   onPowerMonitorSleep() async {
     final epoch = ++_powerEpoch;
+    _isSystemSleeping = true;
     if (Platform.isMacOS) {
       try {
         var isFullScreen = await windowManager.isFullScreen();
@@ -1567,31 +1608,38 @@ class _HomeState extends State<Home>
 
   @override
   onPowerMonitorWokeUp() async {
-    if (coreManager == null) return;
-    ++_powerEpoch;
-    final pendingSleep = _sleepStopFuture;
-    if (pendingSleep != null) {
-      try {
-        await pendingSleep;
-      } catch (_) {}
+    if (coreManager == null) {
+      _isSystemSleeping = false;
+      return;
     }
-    if (!mounted) return;
-    final appState = Provider.of<AppStateModel>(context, listen: false);
-    final wasNeedRestart = needRestart;
-    needRestart = false;
-    await handlePowerWake(
-      coreManager: coreManager!,
-      appState: appState,
-      needRestart: wasNeedRestart,
-      onNoConnection: () {
-        if (buildContext != null) {
-          notifier.show(tr().noConnectionMsg);
-        }
-      },
-    );
-    // Wake is the highest-value trigger for auto-switch: laptop closed at
-    // home, opened at the office (or vice versa).
-    _scheduleAutoSwitchTrigger('wake');
+    ++_powerEpoch;
+    try {
+      final pendingSleep = _sleepStopFuture;
+      if (pendingSleep != null) {
+        try {
+          await pendingSleep;
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      final appState = Provider.of<AppStateModel>(context, listen: false);
+      final wasNeedRestart = needRestart;
+      needRestart = false;
+      await handlePowerWake(
+        coreManager: coreManager!,
+        appState: appState,
+        needRestart: wasNeedRestart,
+        onNoConnection: () {
+          if (buildContext != null) {
+            notifier.show(tr().noConnectionMsg);
+          }
+        },
+      );
+      // Wake is the highest-value trigger for auto-switch: laptop closed at
+      // home, opened at the office (or vice versa).
+      _scheduleAutoSwitchTrigger('wake');
+    } finally {
+      _isSystemSleeping = false;
+    }
   }
 
   @override
