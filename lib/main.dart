@@ -15,50 +15,12 @@ import 'package:lux/util/utils.dart';
 import 'package:lux/widget/error/release_mode_error_widget.dart';
 import 'package:window_manager/window_manager.dart';
 
-// Held open for the lifetime of the process on macOS so the kernel enforces
-// single-instance locking atomically and automatically releases the lock on
-// exit, crash, or reboot (immune to PID reuse after reboot).
-// ignore: unused_element
-RandomAccessFile? _macSingleInstanceLock;
-
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ── Single-instance guard (macOS) ─────────────────────────────────────────
-  // Windows single-instance is enforced atomically in windows/runner/main.cpp
-  // via a Win32 kernel mutex before the Flutter engine starts.
-  if (Platform.isMacOS) {
-    try {
-      final appDir = Platform.environment['HOME'] ?? '';
-      final lockDir = Directory(
-        '$appDir/Library/Application Support/com.github.igoogolx.lux/1.0',
-      );
-      if (!lockDir.existsSync()) {
-        lockDir.createSync(recursive: true);
-      }
-      final lockFile = File('${lockDir.path}/lux_app.lock');
-      final raf = lockFile.openSync(mode: FileMode.write);
-      try {
-        raf.lockSync(FileLock.exclusive);
-      } on FileSystemException {
-        raf.closeSync();
-        // Another live Lux instance holds the kernel lock. Only bring it to
-        // front on an interactive user launch (never pop the window on a
-        // background launch_from_startup duplicate).
-        if (!args.contains(launchFromStartupArg)) {
-          await Process.run('open', ['-a', '/Applications/Lux.app']);
-        }
-        exit(0);
-      }
-      _macSingleInstanceLock = raf;
-      raf.truncateSync(0);
-      raf.writeStringSync('$pid\n');
-      raf.flushSync();
-    } catch (_) {
-      // Non-fatal — continue even if lock file can't be opened
-    }
-  }
-  // ────────────────────────────────────────────────────────────────────────
+  // Single-instance is enforced atomically before Flutter starts:
+  // - Windows: Win32 kernel mutex in windows/runner/main.cpp
+  // - macOS:   POSIX kernel flock() in macos/Runner/AppDelegate.swift
   await notifier.ensureInitialized();
 
   final previousFlutterError = FlutterError.onError;
