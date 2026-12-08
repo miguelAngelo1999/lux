@@ -217,12 +217,37 @@ class WindowsServiceClient {
     return null;
   }
 
+  /// Returns `true` if `LuxCoreService` is registered in Windows SCM and either
+  /// starting or running (e.g. still binding its control port on early boot).
+  Future<bool> _isServiceStartingOrRunning() async {
+    try {
+      final res = await _runProcess('sc.exe', ['query', windowsServiceName]);
+      if (res.exitCode != 0) return false;
+      final out = res.stdout.toString().toUpperCase();
+      return out.contains('START_PENDING') || out.contains('RUNNING');
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Returns the live [WindowsServiceHealth] if the service is running AND its
   /// installed `lux_core.exe` matches [bundledCorePath]'s SHA-256.
+  ///
+  /// On early Windows boot, `lux.exe` (Priority 4 `LuxApp` task) can launch a
+  /// few hundred milliseconds before `LuxCoreService` (`AUTO_START`) finishes
+  /// binding its control port. If `LuxCoreService` is registered in SCM and
+  /// starting/running, wait briefly (up to ~5s) before falling back to UAC.
   Future<WindowsServiceHealth?> getReadyUpToDateService(
     String bundledCorePath,
   ) async {
-    final health = await checkHealth();
+    var health = await checkHealth();
+    if (health == null && await _isServiceStartingOrRunning()) {
+      for (var i = 0; i < 20; i++) {
+        await Future.delayed(const Duration(milliseconds: 250));
+        health = await checkHealth();
+        if (health != null) break;
+      }
+    }
     if (health == null || !health.ok) return null;
     final expectedSha = await computeFileSha256(bundledCorePath);
     if (expectedSha == null || expectedSha.isEmpty) return null;
