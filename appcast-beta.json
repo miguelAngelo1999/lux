@@ -1,17 +1,17 @@
 {
-  "version": "1.50.164",
+  "version": "1.50.165",
   "channel": "beta",
-  "notes": "perf(boot): earliest macOS/Windows boot startup, macOS 45s/25s timeouts, and DarkWake watchdog guards",
+  "notes": "fix(macos): use kernel flock for single-instance lock to prevent PID-reuse self-exit on reboot",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "8da6bc32c1ef39a0e9cf99024b730acf1619ed57d8a132ff26999ecccd806754",
-    "size": 46518928,
-    "version": "1.50.164"
+    "sha256": "35f0f2b74534e0592a785701b7d27b086bb0ddb597f9421a71b8ce68f91786b3",
+    "size": 46509972,
+    "version": "1.50.165"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "0b6c8f0f1d0481dffcd639eed4ce472e316947098d585e6bc6ee130a91de26e1",
-    "size": 26296725,
-    "version": "1.50.164"
+    "sha256": "4b6fdaf25d5d1470451b0acf3f51c36352a20b7b1ceeaaa6533ac00ae1669b11",
+    "size": 26296619,
+    "version": "1.50.165"
   }
 }
