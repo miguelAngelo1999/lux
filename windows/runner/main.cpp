@@ -138,7 +138,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       (hMutex != nullptr && mutex_err == ERROR_ALREADY_EXISTS) ||
       (hMutex == nullptr && mutex_err == ERROR_ACCESS_DENIED);
   if (already_running) {
-    FocusExistingLuxWindow(kShowWindowMsg);
+    const bool is_startup =
+        command_line != nullptr &&
+        wcsstr(command_line, L"launch_from_startup") != nullptr;
+    if (!is_startup) {
+      FocusExistingLuxWindow(kShowWindowMsg);
+    }
     if (hMutex != nullptr) {
       ::CloseHandle(hMutex);
     }
