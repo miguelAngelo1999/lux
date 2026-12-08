@@ -1,17 +1,17 @@
 {
-  "version": "1.50.163",
+  "version": "1.50.164",
   "channel": "beta",
-  "notes": "fix(rules): normalize pasted URLs in DOMAIN, DOMAIN-SUFFIX, and DNS-MAP rules",
+  "notes": "perf(boot): earliest macOS/Windows boot startup, macOS 45s/25s timeouts, and DarkWake watchdog guards",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "a84ffb45d9c9f0ab4692ca065b2e262b1cc881d9aba07aeab50d139caae1767b",
-    "size": 46658838,
-    "version": "1.50.163"
+    "sha256": "8da6bc32c1ef39a0e9cf99024b730acf1619ed57d8a132ff26999ecccd806754",
+    "size": 46518928,
+    "version": "1.50.164"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "462e4fea6d542d20e6814311182350f9a62c50a341bb415ed7e684b6a40f40f8",
-    "size": 26340173,
-    "version": "1.50.163"
+    "sha256": "0b6c8f0f1d0481dffcd639eed4ce472e316947098d585e6bc6ee130a91de26e1",
+    "size": 26296725,
+    "version": "1.50.164"
   }
 }

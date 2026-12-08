@@ -1,6 +1,6 @@
 ﻿[Setup]
 AppId={{80DF132E-434A-4DAB-9BC8-48A79C8383B9}
-AppVersion=1.50.163
+AppVersion=1.50.164
 AppName=Lux
 AppPublisher=igoogolx
 AppPublisherURL=https://github.com/leanflutter/flutter_distributor
@@ -9,7 +9,7 @@ AppUpdatesURL=https://github.com/leanflutter/flutter_distributor
 DefaultDirName={autopf}\lux
 DisableProgramGroupPage=yes
 OutputDir=.
-OutputBaseFilename=Lux-1.50.163-Windows-x64-Setup
+OutputBaseFilename=Lux-1.50.164-Windows-x64-Setup
 Compression=lzma2/fast
 SolidCompression=no
 SetupIconFile=assets\app_icon.ico
@@ -175,7 +175,7 @@ begin
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">' + #13#10 +
     '  <RegistrationInfo><Description>Lux proxy — start first at logon</Description></RegistrationInfo>' + #13#10 +
     '  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>' + #13#10 +
-    '  <Principals><Principal id="Author"><UserId>' + UserAccount + '</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>' + #13#10 +
+    '  <Principals><Principal id="Author"><UserId>' + UserAccount + '</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>' + #13#10 +
     '  <Settings>' + #13#10 +
     '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>' + #13#10 +
     '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>' + #13#10 +
@@ -188,7 +188,7 @@ begin
     '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>' + #13#10 +
     '    <Priority>4</Priority>' + #13#10 +
     '  </Settings>' + #13#10 +
-    '  <Actions Context="Author"><Exec><Command>' + ExePath + '</Command><Arguments>--enable-software-rendering</Arguments></Exec></Actions>' + #13#10 +
+    '  <Actions Context="Author"><Exec><Command>' + ExePath + '</Command><Arguments>launch_from_startup</Arguments></Exec></Actions>' + #13#10 +
     '</Task>';
   SaveStringToFile(ExpandConstant('{tmp}') + '\luxapp_task.xml', Xml, False);
 end;
@@ -206,7 +206,7 @@ begin
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">' + #13#10 +
     '  <RegistrationInfo><Description>Lux proxy — start first at logon</Description></RegistrationInfo>' + #13#10 +
     '  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>' + #13#10 +
-    '  <Principals><Principal id="Author"><UserId>' + GetUserNameString() + '</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>' + #13#10 +
+    '  <Principals><Principal id="Author"><UserId>' + GetUserNameString() + '</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>' + #13#10 +
     '  <Settings>' + #13#10 +
     '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>' + #13#10 +
     '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>' + #13#10 +
@@ -219,7 +219,7 @@ begin
     '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>' + #13#10 +
     '    <Priority>4</Priority>' + #13#10 +
     '  </Settings>' + #13#10 +
-    '  <Actions Context="Author"><Exec><Command>' + ExePath + '</Command><Arguments>--enable-software-rendering</Arguments></Exec></Actions>' + #13#10 +
+    '  <Actions Context="Author"><Exec><Command>' + ExePath + '</Command><Arguments>launch_from_startup</Arguments></Exec></Actions>' + #13#10 +
     '</Task>';
   SaveStringToFile(ExpandConstant('{tmp}') + '\luxapp_task.xml', Xml, False);
 end;
@@ -438,8 +438,11 @@ begin
       if ResultCode <> 0 then
         Exec(ExpandConstant('{sys}\schtasks.exe'),
           '/create /tn LuxApp /tr "\"' + ExpandConstant('{app}') +
-          '\lux.exe\" --enable-software-rendering" /sc ONLOGON /rl HIGHEST /f',
+          '\lux.exe\" launch_from_startup" /sc ONLOGON /rl LIMITED /f',
           '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      // Remove any legacy HKCU\Run\lux entry to prevent double-launch at logon
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'lux');
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lux');
     end
     else
     begin
