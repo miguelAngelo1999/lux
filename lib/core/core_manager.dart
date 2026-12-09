@@ -1578,7 +1578,11 @@ class CoreManager {
   }
 
   void clearEventChannel() {
+    final old = _eventChannel;
     _eventChannel = null;
+    if (old != null) {
+      unawaited(old.sink.close());
+    }
   }
 
   /// Gracefully shuts down the currently running core so that even an elevated

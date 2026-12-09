@@ -482,6 +482,10 @@ class _HomeState extends State<Home>
   }
   // Connectivity subscription for auto-switch trigger
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  // Monotonic generation counter for the core WebSocket event channel so
+  // concurrent reconnects never listen to the same single-subscription stream
+  // twice or let a stale channel's onDone trigger spurious watchdog recovery.
+  int _eventChannelGen = 0;
   // Auto-switch trigger debounce timer
   Timer? _autoSwitchDebounce;
   final _quickEditChannel = const MethodChannel('lux_quick_edit');
@@ -857,12 +861,17 @@ class _HomeState extends State<Home>
     _eventChannelSub?.cancel();
     _eventChannelSub = null;
     eventChannel = null;
+    // Always discard and close any cached single-subscription WebSocketChannel
+    // before opening a fresh one so concurrent core-ready / watchdog recoveries
+    // never hit "Bad state: Stream has already been listened to."
+    coreManager?.clearEventChannel();
+    final eventGen = ++_eventChannelGen;
     coreManager?.getEventChannel().then((channel) async {
-      if (channel == null) return;
+      if (channel == null || eventGen != _eventChannelGen) return;
       // Required by web_socket_channel 3.x: core events would otherwise be
       // dropped before the socket is open, with no error surfaced.
       await channel.ready;
-      if (!mounted) return;
+      if (!mounted || eventGen != _eventChannelGen) return;
       eventChannel = channel;
       _eventChannelSub = eventChannel?.stream.listen((rawData) async {
           if (rawData is! String) {
@@ -999,11 +1008,13 @@ class _HomeState extends State<Home>
           // it reconnects on next core-ready, instead of surfacing a crash-like
           // error to the user.
           onError: (Object e) {
+            if (eventGen != _eventChannelGen) return;
             appLog('EVENT', 'event channel error (core restart?): $e');
             eventChannel = null;
             coreManager?.clearEventChannel();
           },
           onDone: () {
+            if (eventGen != _eventChannelGen) return;
             appLog('EVENT', 'event channel closed');
             eventChannel = null;
             coreManager?.clearEventChannel();
@@ -1027,6 +1038,7 @@ class _HomeState extends State<Home>
           cancelOnError: true,
         );
       }).catchError((Object e) {
+        if (eventGen != _eventChannelGen) return;
         appLog('EVENT', 'event channel connect failed: $e');
         eventChannel = null;
         coreManager?.clearEventChannel();

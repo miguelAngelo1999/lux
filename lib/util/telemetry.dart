@@ -195,6 +195,9 @@ final _crashSeen = <String, DateTime>{};
 final _connAggs = <String, _ConnAgg>{};
 final _connReportedAt = <String, DateTime>{};
 final _diagLogSeen = <String>{};
+DateTime? _diagLogSessionWatermark;
+bool _diagLogWatermarkLoaded = false;
+DateTime? _diagLogLastWrittenWatermark;
 
 /// Whether an endpoint is configured. Without one the UI should say so rather
 /// than implying data is being sent.
@@ -520,13 +523,27 @@ Future<int> forwardRecentDiagnosticLogs(
 
   final sep = Platform.pathSeparator;
   final cutoff = DateTime.now().toUtc().subtract(lookback);
+  final watermarkFile = File('$homeDir$sep.telemetry_diag_watermark');
+  if (!_diagLogWatermarkLoaded) {
+    _diagLogWatermarkLoaded = true;
+    try {
+      if (await watermarkFile.exists()) {
+        final raw = (await watermarkFile.readAsString()).trim();
+        final parsed = DateTime.tryParse(raw);
+        if (parsed != null) {
+          _diagLogSessionWatermark = parsed.toUtc();
+          _diagLogLastWrittenWatermark = _diagLogSessionWatermark;
+        }
+      }
+    } catch (_) {}
+  }
   final candidates = <(String cat, String path, bool isCoreJson)>[
     ('app-log', '$homeDir${sep}logs${sep}flutter_app.log', false),
     ('app-log', '$homeDir${sep}flutter_app.log', false),
     ('core-log', '$homeDir${sep}logs${sep}core.log', true),
   ];
 
-  final collected = <({String cat, String ts, String msg})>[];
+  final collected = <({String cat, String ts, DateTime dt, String msg})>[];
 
   for (final entry in candidates) {
     final file = File(entry.$2);
@@ -590,8 +607,14 @@ Future<int> forwardRecentDiagnosticLogs(
                         m.contains('elevation')));
             if (!isDiag || m.isEmpty) continue;
             final parsed = DateTime.tryParse((obj['time'] ?? '').toString());
-            if (parsed == null || parsed.toUtc().isBefore(cutoff)) continue;
-            tsIso = parsed.toUtc().toIso8601String();
+            if (parsed == null) continue;
+            final parsedUtc = parsed.toUtc();
+            if (parsedUtc.isBefore(cutoff)) continue;
+            if (_diagLogSessionWatermark != null &&
+                !parsedUtc.isAfter(_diagLogSessionWatermark!)) {
+              continue;
+            }
+            tsIso = parsedUtc.toIso8601String();
             msg = '[$lvl] $m';
           } catch (_) {
             continue;
@@ -620,8 +643,12 @@ Future<int> forwardRecentDiagnosticLogs(
             body = line;
           }
           if (lastAppLogSkipBlock) continue;
-          final entryTs = parsed ?? lastAppLogTs;
-          if (entryTs.toUtc().isBefore(cutoff)) continue;
+          final entryTs = (parsed ?? lastAppLogTs).toUtc();
+          if (entryTs.isBefore(cutoff)) continue;
+          if (_diagLogSessionWatermark != null &&
+              !entryTs.isAfter(_diagLogSessionWatermark!)) {
+            continue;
+          }
 
           final lower = body.toLowerCase();
           // Routine offline watchdog skips are expected when Wi-Fi is off.
@@ -646,7 +673,8 @@ Future<int> forwardRecentDiagnosticLogs(
         if (_diagLogSeen.length > 512) {
           _diagLogSeen.remove(_diagLogSeen.first);
         }
-        collected.add((cat: entry.$1, ts: tsIso, msg: msg));
+        final dt = DateTime.parse(tsIso);
+        collected.add((cat: entry.$1, ts: tsIso, dt: dt, msg: msg));
       }
     } catch (_) {}
   }
@@ -655,13 +683,25 @@ Future<int> forwardRecentDiagnosticLogs(
   final toSend = collected.length > maxLines
       ? collected.sublist(collected.length - maxLines)
       : collected;
+  DateTime? newestSent;
   for (final item in toSend) {
+    if (newestSent == null || item.dt.isAfter(newestSent)) {
+      newestSent = item.dt;
+    }
     _enqueue(
       event: 'diag',
       cat: item.cat,
       msg: item.msg,
       timestamp: item.ts,
     );
+  }
+  if (newestSent != null &&
+      (_diagLogLastWrittenWatermark == null ||
+          newestSent.isAfter(_diagLogLastWrittenWatermark!))) {
+    _diagLogLastWrittenWatermark = newestSent;
+    try {
+      await watermarkFile.writeAsString(newestSent.toUtc().toIso8601String());
+    } catch (_) {}
   }
   unawaited(_flush());
   return toSend.length;
@@ -835,9 +875,13 @@ Future<TelemetryPostResult> _flush({
         'events': batch,
       });
 
-      final result = await (telemetryPostOverride != null
-          ? telemetryPostOverride!(payload)
-          : _deliverPayload(payload));
+      final delivery = telemetryPostOverride != null
+          ? (
+              result: await telemetryPostOverride!(payload),
+              timedOutAfterSend: false,
+            )
+          : await _deliverPayload(payload);
+      final result = delivery.result;
 
       final cur = telemetryStatsNotifier.value;
       if (result.ok) {
@@ -855,6 +899,24 @@ Future<TelemetryPostResult> _flush({
         appLog(
           'TELEM',
           'flushed ${batch.length} event(s) via ${result.route} (status=${result.statusCode})',
+        );
+        return result;
+      }
+
+      if (delivery.timedOutAfterSend) {
+        // The POST body was already transmitted and Apps Script is slow to
+        // return its 302 redirect (large Sheet append). Do NOT re-queue the
+        // batch — retrying would append duplicate rows into the Sheet.
+        telemetryStatsNotifier.value = cur.copyWith(
+          sentCount: cur.sentCount + batch.length,
+          bufferedCount: _buffer.length + _connAggs.length,
+          lastFlushAt: DateTime.now(),
+          lastRoute: '${result.route}-timeout-assumed',
+          lastError: result.error,
+        );
+        appLog(
+          'TELEM',
+          'flush response timed out after POST body sent (${batch.length} event(s) via ${result.route}) — not retrying to avoid duplicate Sheet rows',
         );
         return result;
       }
@@ -905,19 +967,23 @@ bool _isSameLocalProxy(String envProxy, int port) {
 /// Delivers [payload] via Lux's local HTTP proxy first (so corporate networks
 /// where direct internet is blocked still deliver), then falls back to any
 /// distinct OS/environment proxy, and finally `DIRECT`.
-Future<TelemetryPostResult> _deliverPayload(String payload) async {
+Future<({TelemetryPostResult result, bool timedOutAfterSend})> _deliverPayload(
+  String payload,
+) async {
   final proxyAttempt = await _postOnce(
     payload,
     findProxy: (_) => 'PROXY 127.0.0.1:$_proxyPort; DIRECT',
     routeLabel: 'proxy',
-    timeout: const Duration(seconds: 20),
+    timeout: const Duration(seconds: 45),
   );
-  if (proxyAttempt.ok) return proxyAttempt.result;
+  if (proxyAttempt.ok) {
+    return (result: proxyAttempt.result, timedOutAfterSend: false);
+  }
   // If the POST body was already transmitted and timed out waiting for Apps
   // Script's 302 response, Apps Script often still wrote the rows — do not
-  // immediately double-POST through a second route in the same flush.
+  // immediately double-POST through a second route or re-queue the batch.
   if (proxyAttempt.timedOutAfterSend) {
-    return proxyAttempt.result;
+    return (result: proxyAttempt.result, timedOutAfterSend: true);
   }
 
   final uri = Uri.parse(_telemetryUrl);
@@ -928,25 +994,37 @@ Future<TelemetryPostResult> _deliverPayload(String payload) async {
       payload,
       findProxy: (_) => envProxy,
       routeLabel: 'sysproxy',
-      timeout: const Duration(seconds: 18),
+      timeout: const Duration(seconds: 35),
     );
-    if (envAttempt.ok) return envAttempt.result;
-    if (envAttempt.timedOutAfterSend) return envAttempt.result;
+    if (envAttempt.ok) {
+      return (result: envAttempt.result, timedOutAfterSend: false);
+    }
+    if (envAttempt.timedOutAfterSend) {
+      return (result: envAttempt.result, timedOutAfterSend: true);
+    }
   }
 
   final directAttempt = await _postOnce(
     payload,
     findProxy: (_) => 'DIRECT',
     routeLabel: 'direct',
-    timeout: const Duration(seconds: 15),
+    timeout: const Duration(seconds: 30),
   );
-  if (directAttempt.ok) return directAttempt.result;
+  if (directAttempt.ok) {
+    return (result: directAttempt.result, timedOutAfterSend: false);
+  }
+  if (directAttempt.timedOutAfterSend) {
+    return (result: directAttempt.result, timedOutAfterSend: true);
+  }
 
   return (
-    ok: false,
-    statusCode: directAttempt.result.statusCode ?? proxyAttempt.result.statusCode,
-    route: 'proxy+direct',
-    error: directAttempt.result.error ?? proxyAttempt.result.error ?? 'delivery failed',
+    result: (
+      ok: false,
+      statusCode: directAttempt.result.statusCode ?? proxyAttempt.result.statusCode,
+      route: 'proxy+direct',
+      error: directAttempt.result.error ?? proxyAttempt.result.error ?? 'delivery failed',
+    ),
+    timedOutAfterSend: false,
   );
 }
 
@@ -1197,6 +1275,9 @@ void resetTelemetryForTest() {
   _connAggs.clear();
   _connReportedAt.clear();
   _diagLogSeen.clear();
+  _diagLogSessionWatermark = null;
+  _diagLogWatermarkLoaded = false;
+  _diagLogLastWrittenWatermark = null;
   telemetryPostOverride = null;
   telemetryStatsNotifier.value = const TelemetryStats();
 }

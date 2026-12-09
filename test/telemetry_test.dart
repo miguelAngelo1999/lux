@@ -396,6 +396,32 @@ void main() {
     // Second scan must not re-send identical lines.
     final second = await forwardRecentDiagnosticLogs(tmpDir.path);
     expect(second, 0);
+
+    // Simulated app restart (in-memory state cleared) must still not re-send
+    // lines already covered by the persisted watermark file.
+    resetTelemetryForTest();
+    telemetryPostOverride = (raw) async {
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+    await initTelemetry(
+      uuid: 'u-diag',
+      level: TelemetryLevel.full,
+      versionOverride: '1.50.168',
+      osVersionOverride: 'windows 11',
+    );
+    final afterRestart = await forwardRecentDiagnosticLogs(tmpDir.path);
+    expect(afterRestart, 0);
+
+    // A newer line written after the watermark must still be forwarded.
+    final newerIso =
+        DateTime.now().toUtc().add(const Duration(seconds: 2)).toIso8601String();
+    await File('${logsDir.path}/flutter_app.log').writeAsString(
+      '$newerIso [WATCHDOG] core stopped unexpectedly\n',
+      mode: FileMode.append,
+    );
+    final newerCount = await forwardRecentDiagnosticLogs(tmpDir.path);
+    expect(newerCount, 1);
   });
 
   test('forwardRecentDiagnosticLogs deduplicates multi-line continuations and skips UPDATE appcast dumps',
