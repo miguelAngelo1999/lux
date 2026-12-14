@@ -1,0 +1,23 @@
+name: CI (Analyze & Test)
+
+on:
+  push:
+    branches: [main, rebuild/clean-base]
+  pull_request:
+    branches: [main, rebuild/clean-base]
+
+jobs:
+  analyze-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.0'
+          channel: 'stable'
+          cache: true
+      - run: flutter pub get
+      - name: Static analysis (flutter analyze)
+        run: flutter analyze
+      - name: Unit & widget tests (flutter test)
+        run: flutter test
