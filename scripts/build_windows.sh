@@ -7,7 +7,13 @@
 
 set -euo pipefail
 
-VM="Windows 11 (1)"
+VM="${LUX_PARALLELS_VM:-}"
+if [ -z "$VM" ]; then
+  VM=$(prlctl list -a --no-header -o name 2>/dev/null | head -n1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+fi
+if [ -z "$VM" ]; then
+  VM="Windows 11 (1)"
+fi
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BUMP="${1:-patch}"
 SCRIPTS_DIR="$REPO/scripts"
