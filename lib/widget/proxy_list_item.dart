@@ -135,7 +135,8 @@ class _ProxyListItemState extends State<ProxyListItem> {
       _errorMessage.contains('Node.js') ||
       _errorMessage.contains('proxy_ca_bundle') ||
       _errorMessage.contains('NODE_EXTRA_CA_CERTS') ||
-      _errorMessage.contains('SSL_CERT_FILE');
+      _errorMessage.contains('SSL_CERT_FILE') ||
+      _errorMessage.contains('AGY_CA_CERT');
 
   void _onCaTrustChanged() {
     if (!mounted) return;

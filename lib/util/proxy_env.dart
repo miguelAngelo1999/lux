@@ -26,10 +26,12 @@ const requiredCaEnvKeys = [
   'SSL_CERT_FILE',
   'REQUESTS_CA_BUNDLE',
   'CURL_CA_BUNDLE',
+  'AGY_CA_CERT',
 ];
 
 const allCaEnvKeys = [
   ...requiredCaEnvKeys,
+  'AGY_LLM_GATEWAY_CA_CERT',
   'DENO_CERT',
   'AWS_CA_BUNDLE',
 ];

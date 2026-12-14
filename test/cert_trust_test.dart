@@ -87,15 +87,17 @@ CQoLDA0ODxA=
 
 
   group('Runtime & Node.js CA Trust Tests', () {
-    test('requiredCaEnvKeys and allCaEnvKeys include Node, Python, curl, Deno, AWS', () {
+    test('requiredCaEnvKeys and allCaEnvKeys include Node, Python, curl, Antigravity, Deno, AWS', () {
       expect(requiredCaEnvKeys, containsAll([
         'NODE_EXTRA_CA_CERTS',
         'SSL_CERT_FILE',
         'REQUESTS_CA_BUNDLE',
         'CURL_CA_BUNDLE',
+        'AGY_CA_CERT',
       ]));
       expect(allCaEnvKeys, containsAll([
         ...requiredCaEnvKeys,
+        'AGY_LLM_GATEWAY_CA_CERT',
         'DENO_CERT',
         'AWS_CA_BUNDLE',
       ]));
