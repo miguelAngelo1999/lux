@@ -406,6 +406,7 @@ Future<bool> handlePowerWake({
       onNoConnection?.call();
       appLog('WAKE',
           'offline at wake ($connectivityResult) — set pausedForNoNetwork=true');
+      coreManager.startPausedPoll();
       return false;
     }
     appState.pausedForNoNetwork = true;

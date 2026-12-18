@@ -181,6 +181,7 @@ Future<void> setAutoConnect(CoreManager? coreManager) async {
     // soon as the interface comes up instead of waiting for the 30s watchdog.
     coreManager.appState.userWantsRunning = true;
     coreManager.appState.pausedForNoNetwork = true;
+    coreManager.startPausedPoll();
     final msg = extractErrorMessage(e);
     notifier.show(tr().connectOnOpenErrMsg(msg));
   }

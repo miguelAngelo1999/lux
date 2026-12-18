@@ -27,6 +27,7 @@ class _TestCoreManager extends CoreManager {
           disconnectDebounce: const Duration(milliseconds: 30),
           resumeDebounce: const Duration(milliseconds: 30),
           resumeRetryDelay: const Duration(milliseconds: 20),
+          offlineRecheckInterval: const Duration(milliseconds: 40),
           onConnectionStateChanged: onConnectionStateChanged,
           showNotification: showNotification,
         );
@@ -42,6 +43,15 @@ class _TestCoreManager extends CoreManager {
   final List<String> triggerReasons = [];
   Map<String, dynamic> netSwitchStatusValue = const {'state': 'idle'};
   bool failNetSwitchStatus = false;
+  // null = older core without /net-switch/link (trust the OS signal).
+  bool? physicalLinkValue;
+  int physicalLinkCalls = 0;
+
+  @override
+  Future<bool?> hasPhysicalLink() async {
+    physicalLinkCalls++;
+    return physicalLinkValue;
+  }
 
   @override
   Future<bool> getIsStarted() async => isStartedValue;
@@ -157,6 +167,94 @@ void main() {
       expect(core.stopCalls, 0);
       expect(appState.pausedForNoNetwork, isFalse);
       expect(appState.userWantsRunning, isTrue);
+    });
+
+    test('VPN drop with cable/Wi-Fi still up does not pause; probes upstream instead',
+        () async {
+      // macOS briefly reports "none" while the VPN tears down, but lux_core
+      // still sees en7 up with a routable address.
+      core.mode = ProxyMode.mixed;
+      core.physicalLinkValue = true;
+      currentConnectivity = [ConnectivityResult.none];
+      connectivityController.add([ConnectivityResult.none]);
+
+      await Future.delayed(const Duration(milliseconds: 80));
+
+      expect(core.stopCalls, 0, reason: 'must not cut clients off');
+      expect(appState.pausedForNoNetwork, isFalse);
+      expect(appState.isStarted, isTrue);
+      expect(core.triggerReasons, contains('connectivity-change'),
+          reason: 'upstream probe lets Stay-Connected fail over');
+      expect(notifications, isNot(contains('No available network. Disconnected')));
+
+      // OS comes back: the pending re-check is cancelled, still no pause.
+      currentConnectivity = [ConnectivityResult.ethernet];
+      connectivityController.add([ConnectivityResult.ethernet]);
+      await Future.delayed(const Duration(milliseconds: 100));
+      expect(core.stopCalls, 0);
+      expect(appState.pausedForNoNetwork, isFalse);
+    });
+
+    test('pauses once the physical link really drops while the OS stays offline',
+        () async {
+      core.physicalLinkValue = true;
+      currentConnectivity = [ConnectivityResult.none];
+      connectivityController.add([ConnectivityResult.none]);
+      await Future.delayed(const Duration(milliseconds: 50));
+      expect(core.stopCalls, 0);
+
+      // Cable unplugged / Wi-Fi gone: the re-check must now pause.
+      core.physicalLinkValue = false;
+      await Future.delayed(const Duration(milliseconds: 100));
+
+      expect(core.stopCalls, 1);
+      expect(appState.pausedForNoNetwork, isTrue);
+      expect(appState.userWantsRunning, isTrue);
+    });
+
+    test('older core without /net-switch/link keeps trusting the OS signal',
+        () async {
+      core.physicalLinkValue = null;
+      currentConnectivity = [ConnectivityResult.none];
+      connectivityController.add([ConnectivityResult.none]);
+      await Future.delayed(const Duration(milliseconds: 80));
+
+      expect(core.physicalLinkCalls, greaterThanOrEqualTo(1));
+      expect(core.stopCalls, 1);
+      expect(appState.pausedForNoNetwork, isTrue);
+    });
+
+    test('while paused, re-checks every few seconds and resumes without an OS online event',
+        () async {
+      core.physicalLinkValue = false;
+      currentConnectivity = [ConnectivityResult.none];
+      connectivityController.add([ConnectivityResult.none]);
+      await Future.delayed(const Duration(milliseconds: 80));
+      expect(appState.pausedForNoNetwork, isTrue);
+      final startsBefore = core.startCalls;
+
+      // Network is back, but connectivity_plus never emits the event.
+      currentConnectivity = [ConnectivityResult.ethernet];
+      await Future.delayed(const Duration(milliseconds: 150));
+
+      expect(core.startCalls, greaterThan(startsBefore));
+      expect(appState.pausedForNoNetwork, isFalse);
+      expect(appState.isStarted, isTrue);
+    });
+
+    test('while paused, resumes when the OS still says offline but the physical link is back',
+        () async {
+      core.physicalLinkValue = false;
+      currentConnectivity = [ConnectivityResult.none];
+      connectivityController.add([ConnectivityResult.none]);
+      await Future.delayed(const Duration(milliseconds: 80));
+      expect(appState.pausedForNoNetwork, isTrue);
+
+      core.physicalLinkValue = true;
+      await Future.delayed(const Duration(milliseconds: 150));
+
+      expect(appState.pausedForNoNetwork, isFalse);
+      expect(appState.isStarted, isTrue);
     });
 
     test('transient disconnect cancelled by quick wifi recovery does not stop core',

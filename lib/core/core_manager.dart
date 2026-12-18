@@ -80,6 +80,7 @@ class CoreManager {
   final Duration _disconnectDebounce;
   final Duration _resumeDebounce;
   final Duration _resumeRetryDelay;
+  final Duration _offlineRecheckInterval;
   final Duration _pingTimeout;
   final Duration _pingRetryDelay;
   final bool _isWindows;
@@ -128,6 +129,7 @@ class CoreManager {
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _disconnectTimer;
   Timer? _resumeTimer;
+  Timer? _pausedPollTimer;
   bool _isResuming = false;
 
   bool get pausedForNoNetwork => appState.pausedForNoNetwork;
@@ -168,6 +170,7 @@ class CoreManager {
     Duration disconnectDebounce = const Duration(seconds: 2),
     Duration resumeDebounce = const Duration(seconds: 2),
     Duration resumeRetryDelay = const Duration(seconds: 3),
+    Duration offlineRecheckInterval = const Duration(seconds: 3),
     Duration pingTimeout = const Duration(seconds: 30),
     Duration pingRetryDelay = const Duration(milliseconds: 150),
     bool? isWindowsOverride,
@@ -182,6 +185,7 @@ class CoreManager {
         _disconnectDebounce = disconnectDebounce,
         _resumeDebounce = resumeDebounce,
         _resumeRetryDelay = resumeRetryDelay,
+        _offlineRecheckInterval = offlineRecheckInterval,
         _pingTimeout = pingTimeout,
         _pingRetryDelay = pingRetryDelay,
         _isWindows = isWindowsOverride ?? Platform.isWindows,
@@ -265,6 +269,8 @@ class CoreManager {
     _disconnectTimer = null;
     _resumeTimer?.cancel();
     _resumeTimer = null;
+    _pausedPollTimer?.cancel();
+    _pausedPollTimer = null;
   }
 
   /// Releases connectivity subscription and timers.
@@ -300,6 +306,56 @@ class CoreManager {
     }
   }
 
+  /// Asks lux_core whether a real Wi-Fi/Ethernet link is still up, regardless
+  /// of VPNs or upstream proxies. Returns `null` when unknown (older core
+  /// without `/net-switch/link`, or core unreachable) so callers fall back to
+  /// trusting the OS signal.
+  Future<bool?> hasPhysicalLink() async {
+    try {
+      final res = await _healthDio.get(
+        '$baseHttpUrl/net-switch/link',
+        options: Options(
+          sendTimeout: const Duration(seconds: 2),
+          receiveTimeout: const Duration(seconds: 2),
+        ),
+      );
+      final data = res.data;
+      if (data is Map && data['hasPhysicalLink'] is bool) {
+        return data['hasPhysicalLink'] as bool;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// True when the OS reports connectivity, or lux_core still sees a physical
+  /// link (the OS reachability API briefly reports "none" while a VPN tears
+  /// down even though the cable/Wi-Fi never dropped).
+  Future<bool> _isOnlineOrHasLink() async {
+    final current = await _checkConnectivity();
+    if (isOnlineConnectivity(current)) return true;
+    return await hasPhysicalLink() == true;
+  }
+
+  /// While paused for no network, re-check every [_offlineRecheckInterval]
+  /// instead of waiting for an OS "back online" event that may never arrive
+  /// (or the 20s watchdog safety net).
+  void startPausedPoll() {
+    if (_pausedPollTimer?.isActive ?? false) return;
+    _pausedPollTimer?.cancel();
+    _pausedPollTimer = Timer.periodic(_offlineRecheckInterval, (t) async {
+      if (!pausedForNoNetwork || !userWantsRunning) {
+        t.cancel();
+        if (identical(_pausedPollTimer, t)) _pausedPollTimer = null;
+        return;
+      }
+      if (_isResuming || (_resumeTimer?.isActive ?? false)) return;
+      if (await _isOnlineOrHasLink()) {
+        appLog('NET', 'paused-poll: network is back — auto-resuming');
+        unawaited(triggerAutoResume());
+      }
+    });
+  }
+
   Future<void> _handleConfirmedDisconnect() async {
     try {
       final connectivityResult = await _checkConnectivity();
@@ -318,12 +374,31 @@ class CoreManager {
           onConnectionStateChanged?.call();
           return;
         }
+        // Do not trust the OS signal alone: a VPN tearing down (or a route
+        // flap) makes it report "none" while Wi-Fi/Ethernet is still up. If
+        // lux_core still sees a physical link, keep the tunnel running and
+        // probe the upstream instead, so Stay-Connected can fail over to a
+        // backup proxy rather than cutting every client off.
+        if (await hasPhysicalLink() == true) {
+          appLog('NET',
+              'OS reports offline but a physical link is still up — not pausing; probing upstream');
+          unawaited(triggerNetSwitch(reason: 'connectivity-change'));
+          // Re-confirm shortly while the OS keeps reporting "none"; an OS
+          // "online" event cancels this timer (see handleConnectivityChanged).
+          _disconnectTimer?.cancel();
+          _disconnectTimer = Timer(_offlineRecheckInterval, () async {
+            _disconnectTimer = null;
+            await _handleConfirmedDisconnect();
+          });
+          return;
+        }
         pausedForNoNetwork = true;
         await stop();
         appState.updateIsStarted(false);
         onConnectionStateChanged?.call();
         _notify(() => tr().noConnectionMsg, 'No available network. Disconnected');
         appLog('NET', 'no connection, paused core (pausedForNoNetwork=true)');
+        startPausedPoll();
       }
     } catch (e) {
       appLog('NET', 'disconnect handler error: $e');
@@ -347,9 +422,9 @@ class CoreManager {
 
     _isResuming = true;
     try {
-      final current = await _checkConnectivity();
-      if (!isOnlineConnectivity(current)) {
-        appLog('NET', 'auto-resume skipped: still offline ($current)');
+      if (!await _isOnlineOrHasLink()) {
+        appLog('NET', 'auto-resume skipped: still offline');
+        startPausedPoll();
         return;
       }
 
@@ -368,9 +443,9 @@ class CoreManager {
           appLog('NET', 'auto-resume aborted: cleared or manually stopped');
           return;
         }
-        final onlineNow = await _checkConnectivity();
-        if (!isOnlineConnectivity(onlineNow)) {
-          appLog('NET', 'auto-resume aborted: connectivity lost ($onlineNow)');
+        final onlineNow = await _isOnlineOrHasLink();
+        if (!onlineNow) {
+          appLog('NET', 'auto-resume aborted: connectivity lost');
           return;
         }
 
