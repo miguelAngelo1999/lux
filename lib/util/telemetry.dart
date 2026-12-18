@@ -195,6 +195,7 @@ final _crashSeen = <String, DateTime>{};
 final _connAggs = <String, _ConnAgg>{};
 final _connReportedAt = <String, DateTime>{};
 final _diagLogSeen = <String>{};
+DateTime? _blackboxSessionWatermark;
 DateTime? _diagLogSessionWatermark;
 bool _diagLogWatermarkLoaded = false;
 DateTime? _diagLogLastWrittenWatermark;
@@ -444,22 +445,36 @@ Future<int> forwardBlackboxIncidents(
     final storedWatermarkStr = await readWatermark();
     DateTime? watermark;
     if (storedWatermarkStr == null || storedWatermarkStr.isEmpty) {
-      if (initialLookback <= Duration.zero) {
+      if (_blackboxSessionWatermark != null) {
+        // Persisted watermark lost mid-session: continue from memory.
+        watermark = _blackboxSessionWatermark!;
+      } else if (initialLookback <= Duration.zero) {
         // Seed watermark without replaying months of past blackbox history.
         await writeWatermark(
           latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
         );
+        _blackboxSessionWatermark = latestTime ?? DateTime.now().toUtc();
         return 0;
+      } else {
+        watermark = DateTime.now().toUtc().subtract(initialLookback);
       }
-      watermark = DateTime.now().toUtc().subtract(initialLookback);
     } else {
       watermark = DateTime.tryParse(storedWatermarkStr);
       if (watermark == null) {
         await writeWatermark(
           latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
         );
+        _blackboxSessionWatermark = latestTime ?? DateTime.now().toUtc();
         return 0;
       }
+    }
+    // Never go back before what this session already forwarded, even if the
+    // persisted watermark was lost (prefs write failed / raced). Without this a
+    // device resent every incident in the 6h lookback on each 2-minute scan
+    // (~180 copies per incident in the Sheet).
+    final sessionWm = _blackboxSessionWatermark;
+    if (sessionWm != null && sessionWm.isAfter(watermark)) {
+      watermark = sessionWm;
     }
 
     final incidents = <Map<String, dynamic>>[];
@@ -485,6 +500,11 @@ Future<int> forwardBlackboxIncidents(
       await writeWatermark(
         latestRawTime ?? DateTime.now().toUtc().toIso8601String(),
       );
+    }
+    if (latestTime != null &&
+        (_blackboxSessionWatermark == null ||
+            latestTime.isAfter(_blackboxSessionWatermark!))) {
+      _blackboxSessionWatermark = latestTime;
     }
 
     if (incidents.isEmpty) return 0;
@@ -1062,7 +1082,13 @@ Future<({TelemetryPostResult result, bool ok, bool timedOutAfterSend})> _postOnc
     );
     return (result: res, ok: ok, timedOutAfterSend: false);
   } catch (e) {
-    final timedOut = bodySent && e is TimeoutException;
+    // Once the request has been handed to req.close() the body is on the wire,
+    // so a timeout OR a connection reset/close while waiting for Apps Script's
+    // 302 usually means the rows WERE appended (slow Sheet append behind a
+    // corporate proxy that drops idle connections). Falling back to another
+    // route re-POSTed the same batch and produced duplicate Sheet rows.
+    final timedOut = bodySent &&
+        (e is TimeoutException || e is SocketException || e is HttpException);
     final res = (
       ok: false,
       statusCode: null,
@@ -1275,6 +1301,7 @@ void resetTelemetryForTest() {
   _connAggs.clear();
   _connReportedAt.clear();
   _diagLogSeen.clear();
+  _blackboxSessionWatermark = null;
   _diagLogSessionWatermark = null;
   _diagLogWatermarkLoaded = false;
   _diagLogLastWrittenWatermark = null;

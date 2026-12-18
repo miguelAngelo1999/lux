@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:lux/util/app_log.dart';
 import 'package:lux/util/utils.dart';
 import 'package:lux/util/visual_performance.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -20,23 +21,101 @@ Future<String> _prefsPath() async {
   return path.join(homeDir, 'lux_prefs.json');
 }
 
+// Single shared in-memory copy of lux_prefs.json. Every write helper does
+// `_readPrefs()` -> mutate -> `_writePrefs()` with awaits in between; handing
+// each caller its own decoded copy let two concurrent writers silently undo
+// each other's key (lost update). Mutating one shared map makes every write
+// persist the union of all changes. Reloaded if the file changes on disk.
+Map<String, dynamic>? _prefsCache;
+DateTime? _prefsCacheMtime;
+int? _prefsCacheLen;
+String? _prefsCachePath;
+bool _prefsWriteErrorLogged = false;
+
 Future<Map<String, dynamic>> _readPrefs() async {
   try {
     final p = await _prefsPath();
     final f = File(p);
-    if (!f.existsSync()) return {};
+    if (!f.existsSync()) {
+      final cache = _prefsCache ??= <String, dynamic>{};
+      // Only drop data that came from a file that has since been deleted;
+      // keep not-yet-persisted keys from in-flight first-run writers.
+      if (_prefsCachePath != p || _prefsCacheMtime != null) cache.clear();
+      _prefsCachePath = p;
+      _prefsCacheMtime = null;
+      _prefsCacheLen = null;
+      return cache;
+    }
+    final mtime = f.lastModifiedSync();
+    final len = f.lengthSync();
+    if (_prefsCache != null &&
+        _prefsCachePath == p &&
+        _prefsCacheMtime == mtime &&
+        _prefsCacheLen == len) {
+      return _prefsCache!;
+    }
     final decoded = jsonDecode(f.readAsStringSync());
-    return decoded is Map<String, dynamic> ? decoded : {};
+    final map = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    if (_prefsCache != null && _prefsCachePath == p) {
+      // Keep the same instance so callers mid read-modify-write still persist.
+      _prefsCache!
+        ..clear()
+        ..addAll(map);
+    } else {
+      _prefsCache = map;
+    }
+    _prefsCachePath = p;
+    _prefsCacheMtime = mtime;
+    _prefsCacheLen = len;
+    return _prefsCache!;
   } catch (_) {
-    return {};
+    // Unreadable/half-written file: keep serving the last good copy rather
+    // than an empty map that a subsequent write would persist (wiping prefs).
+    return _prefsCache ??= <String, dynamic>{};
   }
 }
 
 Future<void> _writePrefs(Map<String, dynamic> prefs) async {
   try {
     final p = await _prefsPath();
-    File(p).writeAsStringSync(jsonEncode(prefs));
-  } catch (_) {}
+    if (!identical(prefs, _prefsCache)) {
+      // Defensive: a caller built its own map — merge so nothing is dropped.
+      (_prefsCache ??= <String, dynamic>{}).addAll(prefs);
+    }
+    final data = jsonEncode(_prefsCache);
+    // Atomic replace: readers never observe a truncated file.
+    final tmp = File('$p.tmp');
+    tmp.writeAsStringSync(data, flush: true);
+    try {
+      tmp.renameSync(p);
+    } catch (_) {
+      File(p).writeAsStringSync(data, flush: true);
+      try {
+        tmp.deleteSync();
+      } catch (_) {}
+    }
+    _prefsCachePath = p;
+    final written = File(p);
+    _prefsCacheMtime = written.lastModifiedSync();
+    _prefsCacheLen = written.lengthSync();
+  } catch (e) {
+    // Previously swallowed silently, which hid prefs (and telemetry
+    // watermarks) never persisting. Log once per session to avoid spam.
+    if (!_prefsWriteErrorLogged) {
+      _prefsWriteErrorLogged = true;
+      appLog('PREFS', 'failed to write lux_prefs.json: $e');
+    }
+  }
+}
+
+/// Drops the in-memory prefs cache (tests that rewrite lux_prefs.json).
+@visibleForTesting
+void resetPrefsCacheForTest() {
+  _prefsCache = null;
+  _prefsCacheMtime = null;
+  _prefsCacheLen = null;
+  _prefsCachePath = null;
+  _prefsWriteErrorLogged = false;
 }
 
 /// Custom appcast URL — overrides [appcastUrl] when set.

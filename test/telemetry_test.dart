@@ -163,6 +163,67 @@ void main() {
     expect(payloads, hasLength(1));
   });
 
+  test('forwardBlackboxIncidents never resends within a session when the watermark cannot be persisted',
+      () async {
+    // Regression (device e827c2bf, v1.50.168): the persisted watermark never
+    // stuck, so every 2-minute scan resent every incident in the 6h lookback
+    // window — up to 180 copies of each row in the Sheet.
+    final payloads = <Map<String, dynamic>>[];
+    telemetryPostOverride = (raw) async {
+      payloads.add(jsonDecode(raw) as Map<String, dynamic>);
+      return (ok: true, statusCode: 302, route: 'proxy', error: null);
+    };
+    await initTelemetry(
+      uuid: 'u-bb-lost',
+      level: TelemetryLevel.ops,
+      versionOverride: '1.50.170',
+      osVersionOverride: 'macos 27.0',
+    );
+    final tmpDir = await Directory.systemTemp.createTemp('lux_telem_bb_lost_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+    final bbFile = File('${tmpDir.path}/blackbox.json');
+    final t1 = DateTime.now().toUtc().subtract(const Duration(minutes: 30));
+    await bbFile.writeAsString(jsonEncode([
+      {'time': t1.toIso8601String(), 'type': 'connectivity-lost', 'message': 'probe failed'},
+    ]));
+
+    // Persistence always fails: read returns null, write is dropped.
+    Future<String?> readLost() async => null;
+    Future<void> writeLost(String _) async {}
+
+    final first = await forwardBlackboxIncidents(tmpDir.path,
+        readWatermark: readLost,
+        writeWatermark: writeLost,
+        initialLookback: const Duration(hours: 6));
+    expect(first, 1);
+    for (var i = 0; i < 5; i++) {
+      final again = await forwardBlackboxIncidents(tmpDir.path,
+          readWatermark: readLost,
+          writeWatermark: writeLost,
+          initialLookback: const Duration(hours: 6));
+      expect(again, 0, reason: 'scan #${i + 2} must not resend');
+    }
+
+    // A genuinely new incident is still forwarded exactly once.
+    final t2 = DateTime.now().toUtc().subtract(const Duration(minutes: 1));
+    await bbFile.writeAsString(jsonEncode([
+      {'time': t1.toIso8601String(), 'type': 'connectivity-lost', 'message': 'probe failed'},
+      {'time': t2.toIso8601String(), 'type': 'connectivity-restored', 'message': 'back'},
+    ]));
+    expect(
+        await forwardBlackboxIncidents(tmpDir.path,
+            readWatermark: readLost,
+            writeWatermark: writeLost,
+            initialLookback: const Duration(hours: 6)),
+        1);
+    expect(
+        await forwardBlackboxIncidents(tmpDir.path,
+            readWatermark: readLost,
+            writeWatermark: writeLost,
+            initialLookback: const Duration(hours: 6)),
+        0);
+  });
+
   test('forwardBlackboxIncidents seeds watermark on first run then forwards only new incidents',
       () async {
     final payloads = <Map<String, dynamic>>[];
