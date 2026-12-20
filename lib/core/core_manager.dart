@@ -1872,6 +1872,36 @@ class CoreManager {
     await dio.post('$baseHttpUrl/proxies/$id/reset-password');
   }
 
+  /// Best-effort reset of a proxy's stored password, returning whether it
+  /// succeeded. Used by the shared/community-computer login prompt so one
+  /// proxy's failure never blocks clearing the others.
+  Future<bool> resetProxyPasswordSafe(String id) async {
+    try {
+      await dio.post('$baseHttpUrl/proxies/$id/reset-password');
+      return true;
+    } catch (e) {
+      debugPrint('Failed to reset proxy password for $id: $e');
+      return false;
+    }
+  }
+
+  /// Whether a proxy currently has a stored auth password, via
+  /// GET /proxies/:id/password-status. Best-effort: returns false on error so
+  /// a transient failure never triggers a spurious credentials prompt.
+  Future<bool> hasStoredPassword(String id) async {
+    try {
+      final res = await dio.get('$baseHttpUrl/proxies/$id/password-status');
+      final data = res.data;
+      if (data is Map) {
+        return data['hasPassword'] == true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('Failed to get password status for $id: $e');
+      return false;
+    }
+  }
+
   /// Creates a new proxy and returns its ID.
   Future<String> addProxy(Map<String, dynamic> proxy) async {
     final sanitized = Map<String, dynamic>.from(proxy);

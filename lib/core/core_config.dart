@@ -268,6 +268,121 @@ Future<void> writeAdvancedMode(bool enabled) async {
   await _writePrefs(prefs);
 }
 
+// ── Prompt-for-credentials-on-login (shared/community computers) ─────────────
+// Opt-in, default off. When on, Lux clears saved proxy passwords and prompts
+// the user for fresh credentials before connecting, so a shared or community
+// computer never reuses the previous person's saved password.
+
+/// Clamps any stored/incoming value to one of the three supported modes.
+/// Unknown or null values fall back to `'off'` (existing behaviour).
+String normalizePromptCredsOnLoginMode(String? raw) {
+  switch (raw) {
+    case 'login':
+      return 'login';
+    case 'always':
+      return 'always';
+    default:
+      return 'off';
+  }
+}
+
+/// Reads the prompt-for-credentials mode: `'off'`, `'login'`, or `'always'`.
+Future<String> readPromptCredsOnLoginMode() async {
+  final prefs = await _readPrefs();
+  return normalizePromptCredsOnLoginMode(prefs['promptCredsOnLoginMode'] as String?);
+}
+
+Future<void> writePromptCredsOnLoginMode(String mode) async {
+  final prefs = await _readPrefs();
+  prefs['promptCredsOnLoginMode'] = normalizePromptCredsOnLoginMode(mode);
+  await _writePrefs(prefs);
+}
+
+/// Pure decision helper: whether to clear credentials and prompt on this launch.
+/// - `'always'` -> always prompt.
+/// - `'login'`  -> prompt only when launched by the OS at login/restart.
+/// - `'off'` (or unknown) -> never prompt.
+bool shouldPromptCredsOnLaunch({
+  required String mode,
+  required bool isLaunchFromStartUp,
+}) {
+  switch (normalizePromptCredsOnLoginMode(mode)) {
+    case 'always':
+      return true;
+    case 'login':
+      return isLaunchFromStartUp;
+    default:
+      return false;
+  }
+}
+
+/// A proxy's credential state at startup, as seen by the shared-computer flow
+/// after it has attempted to clear saved passwords.
+///
+/// Pure value type with no core dependency so [selectStartupCredentialPromptIds]
+/// can be unit-tested without a running core.
+class StartupCredentialProxy {
+  final String id;
+
+  /// The proxy's username, if any. A non-empty username signals an auth proxy
+  /// the user must sign in to.
+  final String? username;
+
+  /// Whether this proxy currently has an empty/absent password. On a shared
+  /// computer this is true either because the password was just cleared, or
+  /// because a prior user cancelled the sign-in prompt after an earlier clear.
+  final bool hasEmptyPassword;
+
+  /// Whether this launch's clear step just wiped a stored password for this
+  /// proxy (i.e. [resetProxyPasswordSafe] succeeded for it this run).
+  final bool clearedThisRun;
+
+  const StartupCredentialProxy({
+    required this.id,
+    required this.username,
+    required this.hasEmptyPassword,
+    required this.clearedThisRun,
+  });
+}
+
+/// Pure helper for the shared/community-computer launch flow: decides which
+/// proxies to prompt the user to re-authenticate, and in what order.
+///
+/// A proxy qualifies for prompting when EITHER:
+///   (a) its password was just cleared this run ([StartupCredentialProxy.clearedThisRun]), OR
+///   (b) it already has an empty password AND a non-empty username.
+///
+/// Case (b) handles the shared-PC race where User B cancelled the prompt after
+/// User A's password was wiped, leaving the proxy with an empty password and a
+/// lingering username: User C must still be prompted on the next launch even
+/// though nothing was cleared this run.
+///
+/// The returned list puts the currently selected proxy ([selectedId]) first
+/// when it qualifies, followed by the remaining qualifying proxies in list
+/// order, so the prompt opens on the proxy the user is about to use.
+List<String> selectStartupCredentialPromptIds(
+  List<StartupCredentialProxy> proxies, {
+  required String? selectedId,
+}) {
+  bool qualifies(StartupCredentialProxy p) {
+    if (p.clearedThisRun) return true;
+    final hasUsername = p.username != null && p.username!.isNotEmpty;
+    return p.hasEmptyPassword && hasUsername;
+  }
+
+  final qualifying = proxies.where(qualifies).toList();
+  final selectedFirst = <String>[];
+  final rest = <String>[];
+  for (final p in qualifying) {
+    if (selectedId != null && selectedId.isNotEmpty && p.id == selectedId) {
+      selectedFirst.add(p.id);
+    } else {
+      rest.add(p.id);
+    }
+  }
+  return [...selectedFirst, ...rest];
+}
+
 // ── Hardware-adaptive visual effects preference ───────────────────────────────
 
 Future<VisualEffectsMode> readVisualEffectsMode() async {

@@ -87,7 +87,13 @@ Future<AppExitResponse> decideAppExitResponse({
 class Home extends StatefulWidget {
   final ClientMode clientMode;
 
-  const Home(this.clientMode, {super.key});
+  /// True when the OS launched Lux at login/restart. Threaded from main.dart
+  /// so the shared/community-computer credentials prompt can distinguish an
+  /// OS login launch from a user-initiated open. Defaults to false so existing
+  /// callers and tests stay backwards-compatible.
+  final bool isLaunchFromStartUp;
+
+  const Home(this.clientMode, {super.key, this.isLaunchFromStartUp = false});
 
   @override
   State<Home> createState() => _HomeState();
@@ -450,6 +456,10 @@ class _HomeState extends State<Home>
   bool _quickEditMode = false;
   bool _reportedAppStart = false;
   bool _credentialDialogOpen = false;
+  // One-shot guard for the shared/community-computer login credentials prompt.
+  // Set the first time the core becomes ready in this process so the clear +
+  // prompt never runs again on tray restore, watchdog restart, or sleep/wake.
+  bool _handledLoginCredsPrompt = false;
   final DateTime _appStartedAt = DateTime.now();
   Timer? _watchdogTimer;
   Timer? _telemetryBlackboxTimer;
@@ -746,22 +756,14 @@ class _HomeState extends State<Home>
 
     isCoreReady.addListener(() {
       if (isCoreReady.value) {
-        initClient(coreManager);
-        // If autoConnect fires, mark user intent so watchdog knows to keep it running.
-        readAutoConnect().then((v) {
-          if (v && mounted) {
-            Provider.of<AppStateModel>(context, listen: false).userWantsRunning = true;
-          }
-        });
-        // Sync app state with core's actual status on launch
-        coreManager?.getIsStarted().then((started) {
-          if (mounted && started) {
-            final state = Provider.of<AppStateModel>(context, listen: false);
-            state.updateIsStarted(true);
-            state.userWantsRunning = true;
-            _refreshTray();
-          }
-        }).catchError((_) {});
+        // On the FIRST core-ready in this process, the shared/community-computer
+        // option may clear saved passwords and prompt instead of auto-connecting.
+        // Every later transition (watchdog restart, etc.) runs the normal path.
+        // _runStartupConnectFlow() owns the getIsStarted()/updateIsStarted sync
+        // so it only runs on the normal (non-prompt) path. Running it here as a
+        // sibling would re-arm userWantsRunning/isStarted concurrently with the
+        // shared-computer creds prompt clearing passwords and stopping the core.
+        _runStartupConnectFlow();
         _refreshTray();
         // Sync auto-switch config to lux_core on startup
         _syncAutoSwitchOnReady();
@@ -1158,11 +1160,156 @@ class _HomeState extends State<Home>
     await _watchdogController.tick(coreManager!, appState);
   }
 
+  /// First-core-ready startup path. Normally just runs [initClient]
+  /// (auto-launch + auto-connect). On a shared/community computer the user may
+  /// opt in to clearing saved proxy passwords and being prompted for fresh
+  /// credentials before connecting; this runs that flow exactly once per
+  /// process, before any auto-connect, and never on tray restore, watchdog
+  /// restart, or sleep/wake (later [isCoreReady] transitions take the normal
+  /// path because [_handledLoginCredsPrompt] is already set).
+  Future<void> _runStartupConnectFlow() async {
+    final mgr = coreManager;
+
+    // Only the first core-ready in this process can trigger the creds prompt.
+    if (!_handledLoginCredsPrompt) {
+      _handledLoginCredsPrompt = true;
+      try {
+        final mode = await readPromptCredsOnLoginMode();
+        if (mgr != null &&
+            shouldPromptCredsOnLaunch(
+              mode: mode,
+              isLaunchFromStartUp: widget.isLaunchFromStartUp,
+            )) {
+          await _promptForFreshCredentialsOnLaunch(mgr);
+          // Skip auto-connect this launch — wait for the user to sign in. We
+          // still run setAutoLaunch so the OS login item stays consistent.
+          await setAutoLaunch(mgr);
+          return;
+        }
+      } catch (e) {
+        // Never let the shared-computer flow block normal startup: fall through
+        // to the unchanged initClient path on any error.
+        appLog('LOGIN-CREDS', 'startup creds prompt failed, continuing: $e');
+      }
+    }
+
+    // Unchanged existing path.
+    await initClient(mgr);
+    // If autoConnect fires, mark user intent so watchdog knows to keep it running.
+    if (!mounted) return;
+    final v = await readAutoConnect();
+    if (v && mounted) {
+      Provider.of<AppStateModel>(context, listen: false).userWantsRunning = true;
+    }
+    // Sync app state with core's actual status on launch (e.g. Windows
+    // LuxCoreService -auto_start already connected before Flutter attached).
+    // Kept on this normal path so it never re-arms userWantsRunning/isStarted
+    // concurrently with the shared-computer creds prompt.
+    try {
+      final started = await mgr?.getIsStarted() ?? false;
+      if (mounted && started) {
+        final state = Provider.of<AppStateModel>(context, listen: false);
+        state.updateIsStarted(true);
+        state.userWantsRunning = true;
+        _refreshTray();
+      }
+    } catch (_) {}
+  }
+
+  /// Shared/community-computer flow: clear every proxy's saved password, stop
+  /// the core if it already started (e.g. Windows `LuxCoreService -auto_start`
+  /// connected before Flutter attached) so traffic never flows under the
+  /// previous user's credentials, then bring Lux to the front and open the
+  /// credentials prompt. Best-effort per proxy so one failure never blocks the
+  /// rest.
+  Future<void> _promptForFreshCredentialsOnLaunch(CoreManager mgr) async {
+    // Clear every proxy's saved password, then decide which proxies to prompt.
+    // Done in two passes so the prompt ordering (selected proxy first) and the
+    // post-cancel edge case are handled by a pure, unit-tested helper rather
+    // than inline control flow.
+    final descriptors = <StartupCredentialProxy>[];
+    String? selectedId;
+    try {
+      final list = await mgr.getProxyList();
+      selectedId = list.id;
+      for (final proxy in list.proxies) {
+        final hasInlinePassword =
+            proxy.password != null && proxy.password!.isNotEmpty;
+        final hasInlineAuth =
+            (proxy.username != null && proxy.username!.isNotEmpty) ||
+                hasInlinePassword;
+        // The list endpoint strips passwords, so also ask the core directly.
+        final hasStored =
+            hasInlineAuth || await mgr.hasStoredPassword(proxy.id);
+        var cleared = false;
+        if (hasStored) {
+          cleared = await mgr.resetProxyPasswordSafe(proxy.id);
+        }
+        // After a successful clear the password is empty. Otherwise the inline
+        // password field (if any) still reflects its state.
+        final hasEmptyPassword = cleared || !hasInlinePassword;
+        descriptors.add(StartupCredentialProxy(
+          id: proxy.id,
+          username: proxy.username,
+          hasEmptyPassword: hasEmptyPassword,
+          clearedThisRun: cleared,
+        ));
+      }
+    } catch (e) {
+      appLog('LOGIN-CREDS', 'failed to enumerate/clear proxy passwords: $e');
+    }
+
+    final promptIds =
+        selectStartupCredentialPromptIds(descriptors, selectedId: selectedId);
+
+    // If the core already started the tunnel (pre-start before Flutter
+    // attached), stop it so nothing flows under the previous credentials.
+    try {
+      final started = await mgr.getIsStarted().catchError((_) => false);
+      if (started) {
+        await mgr.manualStop();
+        appLog('LOGIN-CREDS',
+            'stopped pre-started core so traffic waits for new credentials');
+      } else {
+        // Ensure watchdog does not auto-resume under old intent.
+        mgr.appState.userWantsRunning = false;
+      }
+    } catch (e) {
+      appLog('LOGIN-CREDS', 'failed to stop pre-started core: $e');
+    }
+
+    appLog('LOGIN-CREDS',
+        'prompting for ${promptIds.length} proxy credential(s) on launch');
+
+    // Bring Lux to the foreground even when launched via launch_from_startup,
+    // because the user must sign in before anything connects.
+    try {
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (_) {}
+
+    // Reconnect after the user signs in only if auto-connect is on, matching
+    // the normal launch behaviour (which would have auto-connected). On a
+    // manual-connect setup we leave Lux disconnected until the user connects.
+    final startAfterSave = await readAutoConnect().catchError((_) => false);
+
+    // Open the existing credential-expired dialog. It tolerates an empty list
+    // (no-op) so a shared computer with no stored-credential proxies does not
+    // pop a dialog with nothing to edit.
+    if (promptIds.isNotEmpty) {
+      await _handleCredentialExpired(promptIds, startAfterSave: startAfterSave);
+    }
+  }
+
   /// When proxy credentials expire / stop authenticating and ALL proxies are
   /// exhausted (the Go side already tried switching to each one), bring the
   /// window to front and open the proxy edit dialog focused on the password
   /// field so the user can retype it. A grace timer disconnects if ignored.
-  Future<void> _handleCredentialExpired(List<String> proxyIds) async {
+  Future<void> _handleCredentialExpired(
+    List<String> proxyIds, {
+    bool startAfterSave = false,
+  }) async {
+    if (proxyIds.isEmpty) return;
     if (_credentialDialogOpen) return;
     _credentialDialogOpen = true;
     try {
@@ -1199,18 +1346,56 @@ class _HomeState extends State<Home>
             reconnectAfterSave: () async {
               final mgr = coreManager;
               if (mgr == null) return;
-              // The core's updateProxy already restarted the tunnel manager with
-              // the new credentials; give it a beat to come up, then probe.
+              // Probe BEFORE starting the core. testProxyDelayDetailed
+              // (GET /proxies/delay/{id}) dials the proxy directly in the Go
+              // core and does not require manager.GetIsStarted(), so it
+              // validates the just-saved credentials even while the core is
+              // stopped. Probing first guarantees a wrong password followed by
+              // Cancel never starts the tunnel or leaves userWantsRunning set.
+              // The core's updateProxy already applied the new credentials;
+              // give it a beat to settle, then probe.
               await Future.delayed(const Duration(milliseconds: 400));
               final res = await mgr.testProxyDelayDetailed(proxyId);
-              if (res.delay >= 0 || res.certError) return;
-              if (isProxyAuthError(res.error)) {
-                throw const ReauthFailed();
+              if (res.delay < 0 && !res.certError) {
+                if (isProxyAuthError(res.error)) {
+                  throw const ReauthFailed();
+                }
+                throw ReauthUnreachable(res.error);
               }
-              throw ReauthUnreachable(res.error);
+              // Probe passed. Startup sign-in flow: the launch flow stopped the
+              // core so no traffic flowed under the previous user. When
+              // auto-connect is on, bring the core back up with the
+              // just-saved credentials now that they are known good. On a
+              // manual-connect setup startAfterSave is false and the core
+              // stays stopped until the user connects.
+              if (startAfterSave) {
+                final started =
+                    await mgr.getIsStarted().catchError((_) => false);
+                if (!started) {
+                  mgr.appState.userWantsRunning = true;
+                  await mgr.start();
+                }
+              }
             },
             onSaved: () {
               answered = true;
+              // Credentials saved and (when startAfterSave) the core was started
+              // in reconnectAfterSave above. Sync app state and the tray so the
+              // UI reflects the running core. On a cancel/close without save,
+              // onSaved never fires, so the core stays stopped.
+              if (!startAfterSave) return;
+              final mgr = coreManager;
+              if (mgr == null) return;
+              try {
+                mgr.appState.userWantsRunning = true;
+                if (mounted) {
+                  mgr.appState.updateIsStarted(true);
+                }
+                _refreshTray();
+              } catch (e) {
+                appLog('LOGIN-CREDS',
+                    'failed to sync state after credential save: $e');
+              }
             },
           ),
         );

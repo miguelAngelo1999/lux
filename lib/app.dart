@@ -18,6 +18,10 @@ class App extends StatefulWidget {
   final bool advancedMode;
   final VisualEffectsMode visualEffectsMode;
 
+  /// True when the OS launched Lux at login/restart (not a user-initiated open).
+  /// Defaults to false so existing callers/tests stay backwards-compatible.
+  final bool isLaunchFromStartUp;
+
   const App(
     this.theme,
     this.defaultLocal,
@@ -25,6 +29,7 @@ class App extends StatefulWidget {
     super.key,
     this.advancedMode = false,
     this.visualEffectsMode = VisualEffectsMode.auto,
+    this.isLaunchFromStartUp = false,
   });
 
   @override
@@ -76,7 +81,10 @@ class _App extends State<App> with WidgetsBindingObserver {
           themeMode: appState.theme,
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
-          home: Home(widget.clientMode),
+          home: Home(
+            widget.clientMode,
+            isLaunchFromStartUp: widget.isLaunchFromStartUp,
+          ),
           onGenerateTitle: (context) {
             initTr(context);
             return 'Lux';

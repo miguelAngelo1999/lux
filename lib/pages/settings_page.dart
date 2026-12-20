@@ -88,6 +88,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   String _appVersion = '';
   String _pendingUpdateVersion = '';
   String _languagePref = 'system';
+  String _promptCredsOnLoginMode = 'off';
   UpdateInfo? _cachedUpdateInfo;
 
   MitmStatus? _mitmStatus;
@@ -233,6 +234,11 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
       unawaited(readLocale().then((lang) {
         if (mounted && _languagePref != lang) {
           setState(() => _languagePref = lang);
+        }
+      }));
+      unawaited(readPromptCredsOnLoginMode().then((mode) {
+        if (mounted && _promptCredsOnLoginMode != mode) {
+          setState(() => _promptCredsOnLoginMode = mode);
         }
       }));
       var pending = await readPendingUpdateVersion();
@@ -532,6 +538,35 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
               value: s.autoConnect,
               onChanged:
                   saving ? null : (v) => _save(s.copyWith(autoConnect: v)),
+            ),
+          ),
+          SettingRow(
+            title: 'Prompt for credentials on login',
+            keywords: [
+              'credentials',
+              'password',
+              'login',
+              'shared',
+              'community',
+            ],
+            build: (ctx) => segmentedTile<String>(
+              context: ctx,
+              title: 'Prompt for credentials on login',
+              subtitle:
+                  'For shared or community computers: clears saved proxy passwords '
+                  'and asks for new credentials before connecting.',
+              value: _promptCredsOnLoginMode,
+              options: const ['off', 'login', 'always'],
+              label: (v) => switch (v) {
+                'login' => 'On login & restart',
+                'always' => 'On every app open',
+                _ => 'Off',
+              },
+              onChanged: (v) async {
+                await writePromptCredsOnLoginMode(v);
+                if (!mounted) return;
+                setState(() => _promptCredsOnLoginMode = v);
+              },
             ),
           ),
           SettingRow(

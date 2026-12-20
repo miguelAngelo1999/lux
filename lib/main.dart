@@ -66,6 +66,12 @@ void main(List<String> args) async {
     return true;
   };
 
+  // Whether the OS launched Lux at login/restart (vs. the user opening it).
+  // Computed once here so it can be threaded into Home for the shared-computer
+  // "prompt for credentials on login" feature as well as the show-window gate.
+  final isLaunchFromStartUp = (Platform.isWindows || Platform.isMacOS) &&
+      args.contains(launchFromStartupArg);
+
   try {
     await windowManager.ensureInitialized();
 
@@ -87,8 +93,6 @@ void main(List<String> args) async {
         );
       }
       windowManager.center();
-      var isLaunchFromStartUp = (Platform.isWindows || Platform.isMacOS) &&
-          args.contains(launchFromStartupArg);
       if (!isLaunchFromStartUp) {
         windowManager.show();
       } else {
@@ -120,6 +124,7 @@ void main(List<String> args) async {
       clientMode,
       advancedMode: advancedMode,
       visualEffectsMode: visualEffectsMode,
+      isLaunchFromStartUp: isLaunchFromStartUp,
     ));
   } catch (e) {
     await notifier.show("$e");
