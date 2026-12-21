@@ -803,18 +803,26 @@ class _HomeState extends State<Home>
   Future<void> _fallbackToSystemMode() async {
     final mgr = coreManager;
     if (mgr == null || mgr.coreProcess == null) return;
-    mgr.coreProcess!.needElevate = false;
-    await writeWindowsServiceDeclined(true);
-    mgr.appState.updateWindowsLimitedMode(true);
-    telem.telemetryOp('windows-limited', 'fell back to non-elevated System mode');
     setState(() {
       coreError = null;
     });
     try {
-      await mgr.run();
-      final current = await mgr.getSetting();
-      if (current.mode != ProxyMode.system) {
-        await mgr.saveSetting(current.copyWith(mode: ProxyMode.system));
+      if (Platform.isMacOS) {
+        await writeMacosElevationDeclined(true);
+        telem.telemetryOp(
+            'macos-limited', 'fell back to unprivileged System mode');
+        await mgr.runUnprivilegedMacOS();
+      } else {
+        mgr.coreProcess!.needElevate = false;
+        await writeWindowsServiceDeclined(true);
+        mgr.appState.updateWindowsLimitedMode(true);
+        telem.telemetryOp(
+            'windows-limited', 'fell back to non-elevated System mode');
+        await mgr.run();
+        final current = await mgr.getSetting();
+        if (current.mode != ProxyMode.system) {
+          await mgr.saveSetting(current.copyWith(mode: ProxyMode.system));
+        }
       }
     } catch (e) {
       if (!mounted) return;
@@ -1872,9 +1880,10 @@ class _HomeState extends State<Home>
   Widget build(BuildContext context) {
     if (coreError != null && !isCoreReady.value) {
       if (coreError is CoreRunError) {
-        final canFallbackToSystem = Platform.isWindows &&
-            (coreManager?.coreProcess?.needElevate == true ||
-                coreError is CoreElevationCancelledError);
+        final canFallbackToSystem = (Platform.isWindows &&
+                (coreManager?.coreProcess?.needElevate == true ||
+                    coreError is CoreElevationCancelledError)) ||
+            (Platform.isMacOS && coreManager?.coreProcess != null);
         return CoreRunErrorHandler(
           errorDetail: coreError as CoreRunError,
           onRetry: _launchCore,

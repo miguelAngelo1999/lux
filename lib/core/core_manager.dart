@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:lux/error.dart';
 import 'package:lux/model/app.dart';
 import 'package:lux/util/app_log.dart';
+import 'package:lux/util/elevate.dart';
 import 'package:lux/util/network_recovery.dart';
 import 'package:lux/util/process_manager.dart';
 import 'package:lux/util/proxy_env.dart';
@@ -85,9 +86,14 @@ class CoreManager {
   final Duration _pingRetryDelay;
   final bool _isWindows;
   bool get isWindows => _isWindows;
+  final bool _isMacOS;
+  bool get isMacOS => _isMacOS;
   final Future<ProxyMode> Function() _readProxyMode;
   final Future<bool> Function() _readServiceDeclined;
   final Future<void> Function(bool) _writeServiceDeclined;
+  final Future<bool> Function() _readMacElevationDeclined;
+  final Future<void> Function(bool) _writeMacElevationDeclined;
+  final Future<bool> Function() _isMacSudoersConfigured;
   final VoidCallback? onConnectionStateChanged;
   final void Function(String msg)? _showNotification;
 
@@ -174,9 +180,13 @@ class CoreManager {
     Duration pingTimeout = const Duration(seconds: 30),
     Duration pingRetryDelay = const Duration(milliseconds: 150),
     bool? isWindowsOverride,
+    bool? isMacOSOverride,
     Future<ProxyMode> Function()? readProxyModeFn,
     Future<bool> Function()? readServiceDeclinedFn,
     Future<void> Function(bool)? writeServiceDeclinedFn,
+    Future<bool> Function()? readMacElevationDeclinedFn,
+    Future<void> Function(bool)? writeMacElevationDeclinedFn,
+    Future<bool> Function()? isMacSudoersConfiguredFn,
     this.onConnectionStateChanged,
     void Function(String msg)? showNotification,
   })  : appState = appState ?? AppStateModel(ThemeMode.light, const Locale('en')),
@@ -189,10 +199,17 @@ class CoreManager {
         _pingTimeout = pingTimeout,
         _pingRetryDelay = pingRetryDelay,
         _isWindows = isWindowsOverride ?? Platform.isWindows,
+        _isMacOS = isMacOSOverride ?? Platform.isMacOS,
         _readProxyMode = readProxyModeFn ?? readProxyMode,
         _readServiceDeclined = readServiceDeclinedFn ?? readWindowsServiceDeclined,
         _writeServiceDeclined =
             writeServiceDeclinedFn ?? writeWindowsServiceDeclined,
+        _readMacElevationDeclined =
+            readMacElevationDeclinedFn ?? readMacosElevationDeclined,
+        _writeMacElevationDeclined =
+            writeMacElevationDeclinedFn ?? writeMacosElevationDeclined,
+        _isMacSudoersConfigured =
+            isMacSudoersConfiguredFn ?? isSudoersConfigured,
         _showNotification = showNotification {
     baseHttpUrl = "http://$baseUrl";
     baseWsUrl = "ws://$baseUrl";
@@ -687,6 +704,10 @@ class CoreManager {
   ///   `appState.windowsLimitedMode = true`, and starts non-elevated in `System`
   ///   mode automatically so browsing works immediately.
   Future<void> startInitialCore() async {
+    if (_isMacOS && coreProcess != null) {
+      await _startInitialCoreMacOS();
+      return;
+    }
     if (!_isWindows || coreProcess == null) {
       await run();
       return;
@@ -749,6 +770,136 @@ class CoreManager {
     } catch (e) {
       appLog('CORE', 'failed to enforce system mode in limited mode: $e');
     }
+  }
+
+  /// Runs `coreProcess.run()` in macOS unprivileged (Limited) mode, skipping
+  /// elevation, then brings the core up cleanly (ping + onReady) so the UI
+  /// never sits on an infinite spinner.
+  Future<void> _runUnprivilegedMacOS() async {
+    await coreProcess!.run(allowUnprivilegedMacOS: true);
+    await ping();
+    unawaited(_syncInitialCaEnv());
+    unawaited(refreshOsCompat());
+    coreGeneration.value++;
+    onReady();
+  }
+
+  /// Public entry point for the error-screen fallback: launches lux_core
+  /// unprivileged in macOS Limited Mode and brings it up cleanly, forcing
+  /// System (Local Proxy) mode so Connect works immediately.
+  Future<void> runUnprivilegedMacOS() async {
+    appState.updateMacosLimitedMode(true);
+    await _runUnprivilegedMacOS();
+    await _ensureSystemModeMacOS();
+  }
+
+  /// Forces `setting.mode` to `system` (Local Proxy) so a non-elevated core can
+  /// connect immediately without hitting 403 NotElevated on TUN/Mixed.
+  Future<void> _ensureSystemModeMacOS() async {
+    try {
+      final current = await dio.get('$baseHttpUrl/setting');
+      final raw = Map<String, dynamic>.from(current.data['setting'] as Map);
+      if (raw['mode'] != 'system') {
+        appLog('CORE',
+            'macOS limited mode: reverting saved mode=${raw['mode']} -> system');
+        raw['mode'] = 'system';
+        await dio.put('$baseHttpUrl/setting', data: raw);
+        coreGeneration.value++;
+      }
+    } catch (e) {
+      appLog('CORE', 'failed to enforce system mode in macOS limited mode: $e');
+    }
+  }
+
+  /// Initial core launch on macOS.
+  ///
+  /// - If the user previously declined admin elevation AND sudoers is not
+  ///   configured: launches lux_core unprivileged in Limited (System/Local
+  ///   Proxy) mode with no admin prompt, setting `macosLimitedMode = true`.
+  /// - Otherwise attempts the normal (possibly elevated) launch. If elevation
+  ///   is cancelled or cannot be satisfied (non-admin account), falls back
+  ///   automatically: persists `macosElevationDeclined = true`, sets
+  ///   `macosLimitedMode = true`, launches unprivileged in System mode, and
+  ///   brings the core up so the user NEVER sees an infinite spinner.
+  Future<void> _startInitialCoreMacOS() async {
+    final declined = await _readMacElevationDeclined();
+    final sudoersReady = await _isMacSudoersConfigured();
+    if (declined && !sudoersReady) {
+      appLog('CORE',
+          'macOS elevation previously declined and sudoers absent — starting unprivileged Limited Mode (no admin nag)');
+      await runUnprivilegedMacOS();
+      return;
+    }
+
+    try {
+      await run();
+      await _writeMacElevationDeclined(false);
+      appState.updateMacosLimitedMode(false);
+    } on CoreElevationCancelledError {
+      appLog('CORE',
+          'macOS elevation cancelled on startup — falling back to unprivileged Limited Mode (System/Local Proxy)');
+      await _writeMacElevationDeclined(true);
+      await runUnprivilegedMacOS();
+    }
+  }
+
+  /// macOS only: re-triggers the one-time admin elevation (`%staff` sudoers)
+  /// from Limited Mode (Dashboard banner "Set up Full Mode (Admin)").
+  ///
+  /// Clears `macosElevationDeclined`, restarts the core elevated, and on
+  /// success clears `macosLimitedMode` and restores the saved TUN/Mixed mode.
+  /// Returns `true` when elevated and the limited flag was cleared; `false`
+  /// when the user cancels again (keeping the core alive in Local Proxy mode).
+  Future<bool> enableMacosFullMode() async {
+    if (!_isMacOS || coreProcess == null) return true;
+
+    final wasRunning = await getIsStarted().catchError((_) => false);
+    await _writeMacElevationDeclined(false);
+
+    try {
+      _isRestartingCore = true;
+      try {
+        _resetChannels();
+        await _stopAndExitRunningCore();
+        await coreProcess!.run(allowUnprivilegedMacOS: false);
+        await ping();
+        unawaited(_syncInitialCaEnv());
+        await refreshOsCompat();
+        coreGeneration.value++;
+        onReady();
+      } finally {
+        _isRestartingCore = false;
+      }
+    } on CoreElevationCancelledError {
+      // User cancelled again — keep running unprivileged in Limited Mode.
+      appLog('CORE',
+          'macOS full-mode setup cancelled — staying in unprivileged Limited Mode');
+      await _writeMacElevationDeclined(true);
+      appState.updateMacosLimitedMode(true);
+      _isRestartingCore = true;
+      try {
+        _resetChannels();
+        await _runUnprivilegedMacOS();
+      } catch (recoveryErr) {
+        appLog('CORE', 'macOS unprivileged recovery spawn failed: $recoveryErr');
+      } finally {
+        _isRestartingCore = false;
+      }
+      await _ensureSystemModeMacOS();
+      return false;
+    }
+
+    appState.updateMacosLimitedMode(false);
+    if (wasRunning) {
+      try {
+        await start();
+        appState.updateIsStarted(true);
+        onConnectionStateChanged?.call();
+      } catch (e) {
+        appLog('CORE', 'enableMacosFullMode reconnect failed: $e');
+      }
+    }
+    return true;
   }
 
   /// Windows only: re-triggers the one-time `LuxCoreService` UAC setup from
@@ -946,6 +1097,13 @@ class CoreManager {
           proxyMode = await _readProxyMode();
         }
         await _ensureWindowsCoreElevation(targetMode: proxyMode);
+      }
+
+      // macOS Limited Mode: the core is running unprivileged, so TUN/Mixed
+      // would fail with 403 NotElevated. Force System (Local Proxy) mode so
+      // the user can connect immediately instead of hitting a hard failure.
+      if (_isMacOS && coreProcess != null && appState.macosLimitedMode) {
+        await _ensureSystemModeMacOS();
       }
 
       // Checksum of the CA bundle before the core rebuilds it on start.
@@ -1712,7 +1870,8 @@ class CoreManager {
     try {
       _resetChannels();
       await _stopAndExitRunningCore();
-      await coreProcess?.run();
+      await coreProcess
+          ?.run(allowUnprivilegedMacOS: appState.macosLimitedMode);
       await ping();
       unawaited(_syncInitialCaEnv());
       await refreshOsCompat();
@@ -1749,7 +1908,7 @@ class CoreManager {
   }
 
   Future<void> run() async {
-    await coreProcess?.run();
+    await coreProcess?.run(allowUnprivilegedMacOS: appState.macosLimitedMode);
     await ping();
     unawaited(_syncInitialCaEnv());
     unawaited(refreshOsCompat());

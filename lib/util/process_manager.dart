@@ -182,7 +182,7 @@ class ProcessManager {
     ];
   }
 
-  Future<void> run() async {
+  Future<void> run({bool allowUnprivilegedMacOS = false}) async {
     if (_isWindows) {
       final parsed = parseCoreArgs(args);
 
@@ -308,7 +308,12 @@ class ProcessManager {
     } else {
       bool useSudoReal = false;
       bool freshlyPrompted = false;
-      if (!kDebugMode) {
+      // macOS Zero-Admin Limited Mode: launch lux_core unprivileged as the
+      // standard user, skipping elevation entirely. Used when the user declined
+      // the admin prompt (or a non-admin account cannot authenticate) so the
+      // app stays usable in Local Proxy (System) mode without ever elevating.
+      final launchUnprivileged = allowUnprivilegedMacOS;
+      if (!kDebugMode && !launchUnprivileged) {
         DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
         MacOsDeviceInfo macOsInfo = await deviceInfo.macOsInfo;
         final isBiggerThanMacOs15 = macOsInfo.majorVersion > 15;
@@ -322,6 +327,13 @@ class ProcessManager {
           if (res.code != 0) {
             telem.telemetryError('elevation-failed',
                 'elevate returned ${res.code}', extra: {'path': path});
+            // A cancelled prompt or a non-admin account that cannot authenticate
+            // means elevation can't be satisfied interactively. Surface this as
+            // CoreElevationCancelledError so core_manager falls back to
+            // unprivileged Limited Mode instead of leaving the UI spinning.
+            if (res.cancelled) {
+              throw CoreElevationCancelledError();
+            }
             throw CoreRunError("fail to elevate core, code: ${res.code}");
           }
           useSudoReal = true;
@@ -359,11 +371,38 @@ class ProcessManager {
         }
         final realPath = '${path}_real';
         process = await Process.start('sudo', ['-n', realPath, ...args]);
+      } else if (launchUnprivileged) {
+        // Run directly as the standard user. If the install split the binary
+        // into a `_real` payload (the wrapper `path` just does `exec sudo`,
+        // which would prompt or fail non-interactively), launch the real
+        // payload directly; otherwise `path` is still the plain binary.
+        final realPath = '${path}_real';
+        final realFile = File(realPath);
+        final launchPath =
+            realFile.existsSync() && _isExecutable(realPath) ? realPath : path;
+        appLog('CORE',
+            'launching lux_core unprivileged (macOS limited mode): $launchPath');
+        process = await Process.start(launchPath, args);
       } else {
         process = await Process.start(path, args);
       }
       process?.stdout.transform(utf8.decoder).forEach(debugPrint);
       process?.stderr.transform(utf8.decoder).forEach(debugPrint);
+    }
+  }
+
+  /// Whether [path] has any execute bit set (best-effort via `stat`). Used only
+  /// to decide if a split-out `_real` payload can be launched directly in
+  /// macOS limited mode; any failure falls back to the wrapper path.
+  static bool _isExecutable(String path) {
+    try {
+      final res = Process.runSync('stat', ['-f', '%Lp', path]);
+      if (res.exitCode != 0) return false;
+      final mode = int.tryParse((res.stdout as String).trim(), radix: 8);
+      if (mode == null) return false;
+      return (mode & 0x49) != 0; // any of owner/group/other execute bits
+    } catch (_) {
+      return false;
     }
   }
 

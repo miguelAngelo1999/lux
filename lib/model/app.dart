@@ -198,6 +198,18 @@ class AppStateModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  // macOS only: true when one-time admin elevation was declined or could not be
+  // satisfied (e.g. a standard non-admin account) and lux_core is running
+  // non-elevated in System (Local Proxy) mode. Drives the non-blocking
+  // Dashboard warning banner. Mirrors [windowsLimitedMode].
+  bool _macosLimitedMode = false;
+  bool get macosLimitedMode => _macosLimitedMode;
+  void updateMacosLimitedMode(bool value) {
+    if (_macosLimitedMode == value) return;
+    _macosLimitedMode = value;
+    notifyListeners();
+  }
+
   // Legacy OS compatibility info reported by `GET /runtime-detail/compat`.
   // Drives the dismissible Dashboard compat banner and read-only Settings row.
   OsCompatInfo? _osCompat;

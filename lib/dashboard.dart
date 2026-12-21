@@ -34,6 +34,7 @@ import 'package:lux/widget/app_sidebar.dart';
 import 'package:lux/widget/command_palette_dialog.dart';
 import 'package:lux/widget/lux_icons.dart';
 import 'package:lux/widget/mac_notification_prompt.dart';
+import 'package:lux/widget/macos_limited_mode_banner.dart';
 import 'package:lux/widget/os_compat_banner.dart';
 import 'package:lux/widget/windows_service_banner.dart';
 import 'package:provider/provider.dart';
@@ -358,6 +359,8 @@ class _DashboardState extends State<Dashboard> with WindowListener {
                               ),
                             ),
                             WindowsServiceBanner(
+                                coreManager: widget.coreManager),
+                            MacosLimitedModeBanner(
                                 coreManager: widget.coreManager),
                             const OsCompatBanner(),
                             Expanded(

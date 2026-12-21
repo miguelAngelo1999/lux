@@ -206,6 +206,25 @@ Future<void> writeWindowsServiceDeclined(bool declined) async {
   await _writePrefs(prefs);
 }
 
+/// macOS only: persisted when the user cancels the one-time admin elevation
+/// prompt (or a standard non-admin account cannot authenticate), so Lux falls
+/// back cleanly to non-elevated System (Local Proxy) mode without re-prompting
+/// for admin on every subsequent launch. Mirrors [readWindowsServiceDeclined].
+Future<bool> readMacosElevationDeclined() async {
+  final prefs = await _readPrefs();
+  return prefs['macosElevationDeclined'] == true;
+}
+
+Future<void> writeMacosElevationDeclined(bool declined) async {
+  final prefs = await _readPrefs();
+  if (declined) {
+    prefs['macosElevationDeclined'] = true;
+  } else {
+    prefs.remove('macosElevationDeclined');
+  }
+  await _writePrefs(prefs);
+}
+
 Future<void> writeAutoSwitchEnabled(bool enabled) async {
   final prefs = await _readPrefs();
   prefs['autoSwitchEnabled'] = enabled;
