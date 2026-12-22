@@ -101,19 +101,179 @@ void main() {
     });
   });
 
+  group('isCredentialPromptProxyType', () {
+    test('true only for http and socks5, case-insensitive', () {
+      expect(isCredentialPromptProxyType('http'), isTrue);
+      expect(isCredentialPromptProxyType('HTTP'), isTrue);
+      expect(isCredentialPromptProxyType('socks5'), isTrue);
+      expect(isCredentialPromptProxyType('Socks5'), isTrue);
+      expect(isCredentialPromptProxyType(' http '), isTrue);
+    });
+
+    test('false for shadowsocks, direct, empty, and null', () {
+      expect(isCredentialPromptProxyType('shadowsocks'), isFalse);
+      expect(isCredentialPromptProxyType('direct'), isFalse);
+      expect(isCredentialPromptProxyType('socks'), isFalse);
+      expect(isCredentialPromptProxyType(''), isFalse);
+      expect(isCredentialPromptProxyType(null), isFalse);
+    });
+  });
+
+  group('shouldPromptCredsOnLaunch extended params', () {
+    test('post-update relaunch never prompts, even in always mode', () {
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'always',
+              isLaunchFromStartUp: true,
+              isPostUpdateRelaunch: true),
+          isFalse);
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: true,
+              isPostUpdateRelaunch: true),
+          isFalse);
+    });
+
+    test('login mode prompts when Launch at Login is off', () {
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: false,
+              autoLaunchEnabled: false),
+          isTrue);
+    });
+
+    test('login mode with autoLaunch on still needs startup launch', () {
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: false,
+              autoLaunchEnabled: true),
+          isFalse);
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: true,
+              autoLaunchEnabled: true),
+          isTrue);
+    });
+  });
+
+  group('post-update relaunch prefs', () {
+    test('consume returns true once then false on second call', () async {
+      final now = DateTime.parse('2026-01-01T12:00:00Z');
+      await writePostUpdateRelaunchAt(now: now);
+      expect(
+          await consumeRecentPostUpdateRelaunch(
+              now: now.add(const Duration(seconds: 2))),
+          isTrue);
+      // Marker is consumed, so a second call sees nothing.
+      expect(
+          await consumeRecentPostUpdateRelaunch(
+              now: now.add(const Duration(seconds: 3))),
+          isFalse);
+    });
+
+    test('expired marker returns false', () async {
+      final now = DateTime.parse('2026-01-01T12:00:00Z');
+      await writePostUpdateRelaunchAt(now: now);
+      expect(
+          await consumeRecentPostUpdateRelaunch(
+              now: now.add(const Duration(minutes: 10))),
+          isFalse);
+    });
+
+    test('future marker beyond skew returns false', () async {
+      final now = DateTime.parse('2026-01-01T12:00:00Z');
+      await writePostUpdateRelaunchAt(now: now);
+      expect(
+          await consumeRecentPostUpdateRelaunch(
+              now: now.subtract(const Duration(minutes: 5))),
+          isFalse);
+    });
+
+    test('no marker returns false', () async {
+      expect(await consumeRecentPostUpdateRelaunch(), isFalse);
+    });
+  });
+
+  group('promptCredsPendingIds prefs', () {
+    test('round-trips and dedupes', () async {
+      await writePromptCredsPendingIds(['a', 'b', 'a', '']);
+      final ids = await readPromptCredsPendingIds();
+      expect(ids.toSet(), {'a', 'b'});
+    });
+
+    test('remove drops one id and clears key when empty', () async {
+      await writePromptCredsPendingIds(['a', 'b']);
+      await removePromptCredsPendingId('a');
+      expect(await readPromptCredsPendingIds(), ['b']);
+      await removePromptCredsPendingId('b');
+      expect(await readPromptCredsPendingIds(), isEmpty);
+    });
+  });
+
+  group('Setting.promptCredsOnLogin round-trip', () {
+    test('serializes and deserializes, normalizing', () {
+      final s = const Setting().copyWith(promptCredsOnLogin: 'login');
+      expect(s.promptCredsOnLogin, 'login');
+      final json = s.toJson();
+      expect(json['promptCredsOnLogin'], 'login');
+      final back = Setting.fromJson(json);
+      expect(back.promptCredsOnLogin, 'login');
+    });
+
+    test('defaults to off and clamps unknown', () {
+      expect(const Setting().promptCredsOnLogin, 'off');
+      final back =
+          Setting.fromJson({'promptCredsOnLogin': 'bogus'});
+      expect(back.promptCredsOnLogin, 'off');
+    });
+  });
+
   group('selectStartupCredentialPromptIds', () {
     StartupCredentialProxy proxy(
       String id, {
+      String type = 'http',
       String? username,
       bool hasEmptyPassword = true,
       bool clearedThisRun = false,
+      bool pendingFromPriorRun = false,
     }) =>
         StartupCredentialProxy(
           id: id,
+          type: type,
           username: username,
           hasEmptyPassword: hasEmptyPassword,
           clearedThisRun: clearedThisRun,
+          pendingFromPriorRun: pendingFromPriorRun,
         );
+
+    test('excludes non-prompt proxy types even when cleared', () {
+      final ids = selectStartupCredentialPromptIds(
+        [
+          proxy('ss', type: 'shadowsocks', clearedThisRun: true),
+          proxy('http', type: 'http', username: 'u', clearedThisRun: true),
+        ],
+        selectedId: 'ss',
+      );
+      expect(ids, ['http']);
+    });
+
+    test('includes a pending-from-prior-run proxy with a blank username', () {
+      final ids = selectStartupCredentialPromptIds(
+        [
+          proxy('a',
+              type: 'http',
+              username: '',
+              hasEmptyPassword: true,
+              pendingFromPriorRun: true),
+        ],
+        selectedId: 'a',
+      );
+      expect(ids, ['a']);
+    });
 
     test('puts the currently selected proxy first', () {
       final ids = selectStartupCredentialPromptIds(
@@ -207,6 +367,137 @@ void main() {
       // 'skip' excluded (no username, not cleared); 'c' first (selected); then
       // a, b in original order.
       expect(ids, ['c', 'a', 'b']);
+    });
+  });
+
+  group('executeStartupCredentialPrompt sequence', () {
+    test(
+        'waits through isTransitioning, stops BEFORE clearing, clears only '
+        'http/socks5, persists pending, opens selected-first', () async {
+      final calls = <String>[];
+      // Simulate a transition that settles after two polls, then started.
+      final statuses = <({bool isStarted, bool isTransitioning})>[
+        (isStarted: false, isTransitioning: true),
+        (isStarted: false, isTransitioning: true),
+        (isStarted: true, isTransitioning: false),
+      ];
+      var statusIdx = 0;
+      List<String>? persisted;
+      List<String>? opened;
+
+      final result = await executeStartupCredentialPrompt(
+        getManagerStatus: () async {
+          final s = statuses[statusIdx < statuses.length
+              ? statusIdx++
+              : statuses.length - 1];
+          calls.add('status(isTransitioning=${s.isTransitioning},'
+              'isStarted=${s.isStarted})');
+          return s;
+        },
+        manualStop: () async {
+          calls.add('manualStop');
+        },
+        getProxyList: () async => (
+          proxies: const [
+            StartupProxyInfo(
+                id: 'http1', type: 'http', username: 'u', hasInlinePassword: true),
+            StartupProxyInfo(
+                id: 'socks1', type: 'socks5', username: 'u', hasInlinePassword: true),
+            StartupProxyInfo(id: 'ss1', type: 'shadowsocks', username: null),
+            StartupProxyInfo(id: 'direct1', type: 'direct', username: null),
+          ],
+          selectedId: 'socks1',
+        ),
+        hasStoredPassword: (id) async => true,
+        resetProxyPassword: (id) async {
+          calls.add('reset($id)');
+          return true;
+        },
+        readPendingIds: () async => const [],
+        writePendingIds: (ids) async {
+          persisted = ids;
+        },
+        openPrompt: (ids) async {
+          opened = ids;
+        },
+        pollDelay: const Duration(milliseconds: 1),
+      );
+
+      expect(result.opened, isTrue);
+      // manualStop happens BEFORE any reset.
+      final stopIdx = calls.indexOf('manualStop');
+      final firstReset = calls.indexWhere((c) => c.startsWith('reset('));
+      expect(stopIdx, greaterThanOrEqualTo(0));
+      expect(firstReset, greaterThan(stopIdx));
+      // Only http/socks5 cleared, never shadowsocks or direct.
+      expect(calls.contains('reset(http1)'), isTrue);
+      expect(calls.contains('reset(socks1)'), isTrue);
+      expect(calls.contains('reset(ss1)'), isFalse);
+      expect(calls.contains('reset(direct1)'), isFalse);
+      // Selected (socks1) first.
+      expect(opened!.first, 'socks1');
+      expect(opened!.toSet(), {'socks1', 'http1'});
+      expect(persisted!.toSet(), {'socks1', 'http1'});
+    });
+
+    test('empty prompt list returns false and never opens', () async {
+      var openedCalled = false;
+      final result = await executeStartupCredentialPrompt(
+        getManagerStatus: () async =>
+            (isStarted: false, isTransitioning: false),
+        manualStop: () async {},
+        getProxyList: () async => (
+          proxies: const [
+            StartupProxyInfo(id: 'ss1', type: 'shadowsocks', username: null),
+            StartupProxyInfo(id: 'direct1', type: 'direct', username: null),
+            StartupProxyInfo(id: 'noauth', type: 'http', username: null),
+          ],
+          selectedId: 'direct1',
+        ),
+        hasStoredPassword: (id) async => false,
+        resetProxyPassword: (id) async => false,
+        readPendingIds: () async => const [],
+        writePendingIds: (ids) async {},
+        openPrompt: (ids) async {
+          openedCalled = true;
+        },
+        pollDelay: const Duration(milliseconds: 1),
+      );
+      expect(result.opened, isFalse);
+      expect(openedCalled, isFalse);
+    });
+
+    test(
+        'post-cancel reboot: pending id with blank username and no stored '
+        'password still prompts; removePromptCredsPendingId clears it on save',
+        () async {
+      List<String>? opened;
+      final result = await executeStartupCredentialPrompt(
+        getManagerStatus: () async =>
+            (isStarted: false, isTransitioning: false),
+        manualStop: () async {},
+        getProxyList: () async => (
+          proxies: const [
+            StartupProxyInfo(id: 'http1', type: 'http', username: ''),
+          ],
+          selectedId: 'http1',
+        ),
+        hasStoredPassword: (id) async => false,
+        resetProxyPassword: (id) async => false,
+        readPendingIds: () async => const ['http1'],
+        writePendingIds: (ids) async {
+          await writePromptCredsPendingIds(ids);
+        },
+        openPrompt: (ids) async {
+          opened = ids;
+        },
+        pollDelay: const Duration(milliseconds: 1),
+      );
+      expect(result.opened, isTrue);
+      expect(opened, ['http1']);
+      // Simulate the save callback removing the pending id.
+      await removePromptCredsPendingId('http1');
+      expect(await readPromptCredsPendingIds(), isEmpty);
     });
   });
 }

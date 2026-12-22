@@ -552,9 +552,13 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
             build: (ctx) => segmentedTile<String>(
               context: ctx,
               title: 'Prompt for credentials on login',
-              subtitle:
-                  'For shared or community computers: clears saved proxy passwords '
-                  'and asks for new credentials before connecting.',
+              subtitle: _promptCredsOnLoginMode == 'login' && !s.autoLaunch
+                  ? 'For shared or community computers: clears saved proxy passwords '
+                      'and asks for new credentials before connecting. Launch at '
+                      'Login is off, so Lux prompts every time you open it — '
+                      'credentials are never reused.'
+                  : 'For shared or community computers: clears saved proxy passwords '
+                      'and asks for new credentials before connecting.',
               value: _promptCredsOnLoginMode,
               options: const ['off', 'login', 'always'],
               label: (v) => switch (v) {
@@ -563,7 +567,11 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                 _ => 'Off',
               },
               onChanged: (v) async {
+                // Persist to lux_prefs.json (the app reads this on launch) AND
+                // mirror into core config.json so the Go core's AutoStartOnBoot
+                // and the Windows LuxCoreService see the same mode.
                 await writePromptCredsOnLoginMode(v);
+                await _save(s.copyWith(promptCredsOnLogin: v));
                 if (!mounted) return;
                 setState(() => _promptCredsOnLoginMode = v);
               },

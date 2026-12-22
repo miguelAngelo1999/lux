@@ -78,6 +78,7 @@
       "Custom Rules": "Regras personalizadas",
       "Follow your custom rules, proxy the rest": "Seguir suas regras personalizadas, proxy no resto",
       "For shared or community computers: clears saved proxy passwords and asks for new credentials before connecting.": "Para computadores compartilhados ou comunitários: limpa as senhas de proxy salvas e solicita novas credenciais antes de conectar.",
+    "For shared or community computers: clears saved proxy passwords and asks for new credentials before connecting. Launch at Login is off, so Lux prompts every time you open it — credentials are never reused.": "Para computadores compartilhados ou comunitários: limpa as senhas de proxy salvas e solicita novas credenciais antes de conectar. Iniciar ao Entrar está desativado, então o Lux solicita sempre que você o abre — as credenciais nunca são reutilizadas.",
       "Bypass CIDRs": "CIDRs ignorados",
       "CA Not Trusted": "CA não confiável",
       "Cancel": "Cancelar",

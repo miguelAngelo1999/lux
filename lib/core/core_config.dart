@@ -292,6 +292,16 @@ Future<void> writeAdvancedMode(bool enabled) async {
 // the user for fresh credentials before connecting, so a shared or community
 // computer never reuses the previous person's saved password.
 
+/// Whether a proxy type carries a user-entered password that the shared-
+/// computer flow should clear and re-prompt for. Only forward-proxy types
+/// (`'http'`, `'socks5'`) use username/password credentials typed by the user.
+/// Shadowsocks keys, `direct`, and every other type are left untouched so the
+/// flow never wipes a pre-shared key or a password the user cannot re-enter.
+bool isCredentialPromptProxyType(String? type) {
+  final t = type?.trim().toLowerCase();
+  return t == 'http' || t == 'socks5';
+}
+
 /// Clamps any stored/incoming value to one of the three supported modes.
 /// Unknown or null values fall back to `'off'` (existing behaviour).
 String normalizePromptCredsOnLoginMode(String? raw) {
@@ -318,21 +328,109 @@ Future<void> writePromptCredsOnLoginMode(String mode) async {
 }
 
 /// Pure decision helper: whether to clear credentials and prompt on this launch.
+/// - When [isPostUpdateRelaunch] is true -> never prompt, so an in-app update
+///   that relaunches the app mid-session never logs the active user out.
 /// - `'always'` -> always prompt.
-/// - `'login'`  -> prompt only when launched by the OS at login/restart.
+/// - `'login'`  -> prompt when launched by the OS at login/restart, OR when
+///   Launch at Login is off (so a user who manually opens Lux every time is
+///   never silently skipped — without the login item, every open is a login).
 /// - `'off'` (or unknown) -> never prompt.
 bool shouldPromptCredsOnLaunch({
   required String mode,
   required bool isLaunchFromStartUp,
+  bool autoLaunchEnabled = true,
+  bool isPostUpdateRelaunch = false,
 }) {
+  if (isPostUpdateRelaunch) return false;
   switch (normalizePromptCredsOnLoginMode(mode)) {
     case 'always':
       return true;
     case 'login':
-      return isLaunchFromStartUp;
+      return isLaunchFromStartUp || !autoLaunchEnabled;
     default:
       return false;
   }
+}
+
+// ── Post-update relaunch immunity ────────────────────────────────────────────
+// An in-app update installs a new build and relaunches Lux. That relaunch must
+// not be mistaken for an OS login/restart, or the shared-computer flow would
+// log the active user out mid-session right after they updated. The updater
+// stamps a timestamp just before relaunching; the next launch consumes it once.
+
+/// Records that an in-app update is about to relaunch the app, so the next
+/// launch can recognise it and skip the credential prompt exactly once.
+Future<void> writePostUpdateRelaunchAt({DateTime? now}) async {
+  final prefs = await _readPrefs();
+  prefs['postUpdateRelaunchAt'] = (now ?? DateTime.now()).toIso8601String();
+  await _writePrefs(prefs);
+}
+
+/// Reads and clears the post-update relaunch marker. Returns true iff a marker
+/// was present, parseable, not in the future (beyond a small clock skew), and
+/// within [maxAge]. Always removes the key so it is consumed exactly once.
+Future<bool> consumeRecentPostUpdateRelaunch({
+  Duration maxAge = const Duration(minutes: 5),
+  DateTime? now,
+}) async {
+  final prefs = await _readPrefs();
+  final raw = prefs['postUpdateRelaunchAt'];
+  final hadKey = prefs.containsKey('postUpdateRelaunchAt');
+  if (hadKey) {
+    prefs.remove('postUpdateRelaunchAt');
+    await _writePrefs(prefs);
+  }
+  if (raw is! String || raw.isEmpty) return false;
+  final stamped = DateTime.tryParse(raw);
+  if (stamped == null) return false;
+  final current = now ?? DateTime.now();
+  const skew = Duration(minutes: 1);
+  if (stamped.isAfter(current.add(skew))) return false;
+  if (current.difference(stamped) > maxAge) return false;
+  return true;
+}
+
+// ── Persisted pending credential-prompt proxy IDs ────────────────────────────
+// When the shared-computer flow clears passwords and opens the prompt, it also
+// persists the proxy IDs it is prompting for. If the user cancels (or the
+// machine reboots) before re-entering credentials, the next launch re-reads
+// these so the proxy is prompted again even though nothing was cleared that
+// run and the username may already be blank. Each ID is removed once its
+// credentials are saved.
+
+Future<List<String>> readPromptCredsPendingIds() async {
+  final prefs = await _readPrefs();
+  final raw = prefs['promptCredsPendingIds'];
+  if (raw is List) {
+    return raw.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+  }
+  return <String>[];
+}
+
+Future<void> writePromptCredsPendingIds(List<String> ids) async {
+  final prefs = await _readPrefs();
+  final cleaned = ids.where((s) => s.isNotEmpty).toSet().toList();
+  if (cleaned.isEmpty) {
+    prefs.remove('promptCredsPendingIds');
+  } else {
+    prefs['promptCredsPendingIds'] = cleaned;
+  }
+  await _writePrefs(prefs);
+}
+
+Future<void> removePromptCredsPendingId(String id) async {
+  if (id.isEmpty) return;
+  final prefs = await _readPrefs();
+  final raw = prefs['promptCredsPendingIds'];
+  if (raw is! List) return;
+  final remaining =
+      raw.map((e) => e.toString()).where((s) => s.isNotEmpty && s != id).toList();
+  if (remaining.isEmpty) {
+    prefs.remove('promptCredsPendingIds');
+  } else {
+    prefs['promptCredsPendingIds'] = remaining;
+  }
+  await _writePrefs(prefs);
 }
 
 /// A proxy's credential state at startup, as seen by the shared-computer flow
@@ -342,6 +440,11 @@ bool shouldPromptCredsOnLaunch({
 /// can be unit-tested without a running core.
 class StartupCredentialProxy {
   final String id;
+
+  /// The proxy's type (`'http'`, `'socks5'`, `'shadowsocks'`, `'direct'`, …).
+  /// Only credential-prompt types ([isCredentialPromptProxyType]) are ever
+  /// eligible to prompt, so Shadowsocks keys and direct proxies are skipped.
+  final String type;
 
   /// The proxy's username, if any. A non-empty username signals an auth proxy
   /// the user must sign in to.
@@ -356,25 +459,38 @@ class StartupCredentialProxy {
   /// proxy (i.e. [resetProxyPasswordSafe] succeeded for it this run).
   final bool clearedThisRun;
 
+  /// Whether this proxy was left pending from a prior run (its ID was persisted
+  /// in `promptCredsPendingIds` because an earlier launch cleared it but the
+  /// user cancelled before re-entering credentials). Such a proxy qualifies on
+  /// the next launch even though nothing was cleared and the username is blank.
+  final bool pendingFromPriorRun;
+
   const StartupCredentialProxy({
     required this.id,
+    this.type = 'http',
     required this.username,
     required this.hasEmptyPassword,
     required this.clearedThisRun,
+    this.pendingFromPriorRun = false,
   });
 }
 
 /// Pure helper for the shared/community-computer launch flow: decides which
 /// proxies to prompt the user to re-authenticate, and in what order.
 ///
-/// A proxy qualifies for prompting when EITHER:
-///   (a) its password was just cleared this run ([StartupCredentialProxy.clearedThisRun]), OR
-///   (b) it already has an empty password AND a non-empty username.
+/// Only proxies of a credential-prompt type ([isCredentialPromptProxyType])
+/// are ever eligible; Shadowsocks keys, direct proxies, and other types are
+/// skipped so their secrets are never wiped or prompted for.
 ///
-/// Case (b) handles the shared-PC race where User B cancelled the prompt after
-/// User A's password was wiped, leaving the proxy with an empty password and a
-/// lingering username: User C must still be prompted on the next launch even
-/// though nothing was cleared this run.
+/// Among eligible proxies, one qualifies for prompting when ANY of:
+///   (a) its password was just cleared this run ([StartupCredentialProxy.clearedThisRun]),
+///   (b) it already has an empty password AND a non-empty username, OR
+///   (c) it was left pending from a prior run ([StartupCredentialProxy.pendingFromPriorRun]).
+///
+/// Cases (b)/(c) handle the shared-PC race where User B cancelled the prompt
+/// after User A's password was wiped, leaving the proxy with an empty password
+/// (and possibly a blank username after a reboot): User C must still be
+/// prompted on the next launch even though nothing was cleared this run.
 ///
 /// The returned list puts the currently selected proxy ([selectedId]) first
 /// when it qualifies, followed by the remaining qualifying proxies in list
@@ -384,7 +500,9 @@ List<String> selectStartupCredentialPromptIds(
   required String? selectedId,
 }) {
   bool qualifies(StartupCredentialProxy p) {
+    if (!isCredentialPromptProxyType(p.type)) return false;
     if (p.clearedThisRun) return true;
+    if (p.pendingFromPriorRun) return true;
     final hasUsername = p.username != null && p.username!.isNotEmpty;
     return p.hasEmptyPassword && hasUsername;
   }
@@ -400,6 +518,159 @@ List<String> selectStartupCredentialPromptIds(
     }
   }
   return [...selectedFirst, ...rest];
+}
+
+/// A proxy as seen by the shared-computer startup flow before any clearing.
+class StartupProxyInfo {
+  final String id;
+  final String type;
+  final String? username;
+
+  /// Whether the list endpoint exposed an inline password for this proxy.
+  final bool hasInlinePassword;
+
+  const StartupProxyInfo({
+    required this.id,
+    required this.type,
+    required this.username,
+    this.hasInlinePassword = false,
+  });
+}
+
+/// Result of [executeStartupCredentialPrompt]: whether a prompt was opened and
+/// which proxy IDs it was opened for.
+class StartupCredentialPromptResult {
+  /// True when a credential prompt was opened (so the caller must skip
+  /// auto-connect). False when no proxy qualified (caller falls through to the
+  /// normal initClient / auto-connect path).
+  final bool opened;
+  final List<String> promptIds;
+
+  const StartupCredentialPromptResult({
+    required this.opened,
+    required this.promptIds,
+  });
+}
+
+/// Pure, injectable core of the shared/community-computer startup flow, so the
+/// stop-before-clear ordering and the `isTransitioning` race can be unit-tested
+/// without a running core or any Flutter widgets.
+///
+/// Order of operations, strictly:
+///   1. Enumerate proxies ([getProxyList]).
+///   2. Stop the tunnel FIRST: poll [getManagerStatus] while `isTransitioning`
+///      (up to [maxTransitionWait]); if started or still transitioning, call
+///      [manualStop]. Nothing flows under the previous user's credentials.
+///   3. ONLY THEN clear passwords: for each credential-prompt-type proxy with a
+///      stored password, call [resetProxyPassword]. Shadowsocks/direct/other
+///      types are skipped so their secrets are never wiped.
+///   4. Decide which IDs to prompt (selected-first), merging in any IDs left
+///      [readPendingIds] from a cancelled prior run.
+///   5. Persist the union via [writePendingIds] so a cancel/reboot re-prompts.
+///   6. If any qualify, [openPrompt] with them and return opened=true; else
+///      return opened=false so the caller auto-connects normally.
+Future<StartupCredentialPromptResult> executeStartupCredentialPrompt({
+  required Future<({bool isStarted, bool isTransitioning})> Function()
+      getManagerStatus,
+  required Future<void> Function() manualStop,
+  required Future<({List<StartupProxyInfo> proxies, String? selectedId})>
+          Function()
+      getProxyList,
+  required Future<bool> Function(String id) hasStoredPassword,
+  required Future<bool> Function(String id) resetProxyPassword,
+  required Future<List<String>> Function() readPendingIds,
+  required Future<void> Function(List<String> ids) writePendingIds,
+  required Future<void> Function(List<String> promptIds) openPrompt,
+  Duration pollDelay = const Duration(milliseconds: 150),
+  Duration maxTransitionWait = const Duration(seconds: 5),
+  void Function(String message)? log,
+}) async {
+  void logLine(String m) => log?.call(m);
+
+  // 1. Enumerate proxies.
+  List<StartupProxyInfo> proxies = const [];
+  String? selectedId;
+  try {
+    final listed = await getProxyList();
+    proxies = listed.proxies;
+    selectedId = listed.selectedId;
+  } catch (e) {
+    logLine('failed to enumerate proxies: $e');
+  }
+
+  // 2. Stop the tunnel FIRST, before clearing anything. Wait out any in-flight
+  // transition so manualStop() acts on a settled state.
+  try {
+    var elapsed = Duration.zero;
+    var status = await getManagerStatus();
+    while (status.isTransitioning && elapsed < maxTransitionWait) {
+      await Future.delayed(pollDelay);
+      elapsed += pollDelay;
+      status = await getManagerStatus();
+    }
+    if (status.isStarted || status.isTransitioning) {
+      await manualStop();
+      logLine('stopped tunnel before clearing credentials');
+    }
+  } catch (e) {
+    logLine('failed to stop tunnel before clear: $e');
+  }
+
+  // 3. ONLY now clear passwords, and only for credential-prompt proxy types.
+  final pendingPrior = <String>{...await readPendingIds().catchError((_) => <String>[])};
+  final descriptors = <StartupCredentialProxy>[];
+  for (final p in proxies) {
+    final isPromptType = isCredentialPromptProxyType(p.type);
+    final hasUsername = p.username != null && p.username!.isNotEmpty;
+    var cleared = false;
+    var hasEmptyPassword = !p.hasInlinePassword;
+    if (isPromptType) {
+      bool stored = p.hasInlinePassword || hasUsername;
+      if (!stored) {
+        try {
+          stored = await hasStoredPassword(p.id);
+        } catch (_) {}
+      }
+      if (stored) {
+        try {
+          cleared = await resetProxyPassword(p.id);
+        } catch (e) {
+          logLine('failed to clear password for ${p.id}: $e');
+        }
+      }
+      hasEmptyPassword = cleared || !p.hasInlinePassword;
+    }
+    descriptors.add(StartupCredentialProxy(
+      id: p.id,
+      type: p.type,
+      username: p.username,
+      hasEmptyPassword: hasEmptyPassword,
+      clearedThisRun: cleared,
+      pendingFromPriorRun: pendingPrior.contains(p.id),
+    ));
+  }
+
+  // 4. Decide which to prompt (selected-first), restricted to prompt types.
+  final promptIds =
+      selectStartupCredentialPromptIds(descriptors, selectedId: selectedId);
+
+  // 5. Persist the union of pending IDs so a cancel/reboot re-prompts.
+  if (promptIds.isNotEmpty) {
+    final union = <String>{...pendingPrior, ...promptIds}.toList();
+    try {
+      await writePendingIds(union);
+    } catch (e) {
+      logLine('failed to persist pending prompt ids: $e');
+    }
+  }
+
+  // 6. Open the prompt, or fall through to auto-connect when nothing qualifies.
+  if (promptIds.isEmpty) {
+    return StartupCredentialPromptResult(opened: false, promptIds: const []);
+  }
+  logLine('prompting for ${promptIds.length} proxy credential(s) on launch');
+  await openPrompt(promptIds);
+  return StartupCredentialPromptResult(opened: true, promptIds: promptIds);
 }
 
 // ── Hardware-adaptive visual effects preference ───────────────────────────────
@@ -1360,6 +1631,11 @@ class Setting {
   final bool sendAppIdentity;
   final String appIdentitySecret;
 
+  /// Shared-computer prompt-for-credentials mode mirrored into core config.json
+  /// (`'off'`, `'login'`, or `'always'`). Mirrored here so the Go core's
+  /// `AutoStartOnBoot` and the Windows `LuxCoreService` can honour it.
+  final String promptCredsOnLogin;
+
   const Setting({
     this.mode = ProxyMode.mixed,
     this.autoLaunch = false,
@@ -1379,6 +1655,7 @@ class Setting {
     this.bypassCidrs = const [],
     this.sendAppIdentity = true,
     this.appIdentitySecret = '',
+    this.promptCredsOnLogin = 'off',
   });
 
   Setting.fromJson(Map<String, dynamic> json)
@@ -1403,7 +1680,9 @@ class Setting {
                 .toList() ??
             const [],
         sendAppIdentity = json['sendAppIdentity'] as bool? ?? true,
-        appIdentitySecret = json['appIdentitySecret'] as String? ?? '';
+        appIdentitySecret = json['appIdentitySecret'] as String? ?? '',
+        promptCredsOnLogin =
+            normalizePromptCredsOnLoginMode(json['promptCredsOnLogin'] as String?);
 
   Map<String, dynamic> toJson() => {
         'mode': mode == ProxyMode.tun ? 'tun' : mode == ProxyMode.system ? 'system' : 'mixed',
@@ -1428,6 +1707,7 @@ class Setting {
         'bypassCidrs': bypassCidrs,
         'sendAppIdentity': sendAppIdentity,
         'appIdentitySecret': appIdentitySecret,
+        'promptCredsOnLogin': normalizePromptCredsOnLoginMode(promptCredsOnLogin),
       };
 
   Setting copyWith({
@@ -1449,6 +1729,7 @@ class Setting {
     List<String>? bypassCidrs,
     bool? sendAppIdentity,
     String? appIdentitySecret,
+    String? promptCredsOnLogin,
   }) =>
       Setting(
         mode: mode ?? this.mode,
@@ -1469,6 +1750,9 @@ class Setting {
         bypassCidrs: bypassCidrs ?? this.bypassCidrs,
         sendAppIdentity: sendAppIdentity ?? this.sendAppIdentity,
         appIdentitySecret: appIdentitySecret ?? this.appIdentitySecret,
+        promptCredsOnLogin: promptCredsOnLogin == null
+            ? this.promptCredsOnLogin
+            : normalizePromptCredsOnLoginMode(promptCredsOnLogin),
       );
 
   static ProxyMode _parseMode(String s) {

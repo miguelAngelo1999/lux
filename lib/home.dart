@@ -460,6 +460,13 @@ class _HomeState extends State<Home>
   // Set the first time the core becomes ready in this process so the clear +
   // prompt never runs again on tray restore, watchdog restart, or sleep/wake.
   bool _handledLoginCredsPrompt = false;
+  // Consumed once per process from lux_prefs.json. True when this launch is an
+  // in-app-update relaunch, so the shared-computer flow must NOT prompt (it
+  // would log the active user out mid-session right after they updated).
+  // Stored on state so _launchCore() and _runStartupConnectFlow() observe the
+  // exact same value — the prefs marker is removed on first read.
+  bool _isPostUpdateRelaunch = false;
+  bool _consumedPostUpdateRelaunch = false;
   final DateTime _appStartedAt = DateTime.now();
   Timer? _watchdogTimer;
   Timer? _telemetryBlackboxTimer;
@@ -716,9 +723,36 @@ class _HomeState extends State<Home>
       homeDirArg = '-home_dir="$curHomeDir"';
       needElevate = true;
     }
+
+    // Shared/community-computer flow: when this launch WILL prompt for fresh
+    // credentials, omit `-auto_start` so lux_core never connects under the
+    // previous user's saved password before the new user signs in. Consume the
+    // post-update relaunch marker ONCE here so _launchCore() and
+    // _runStartupConnectFlow() observe the identical boolean.
+    final isPostUpdateRelaunch = await _consumePostUpdateRelaunchOnce();
+    var willPromptCredsOnLaunch = false;
+    try {
+      final mode = await readPromptCredsOnLoginMode();
+      final autoLaunch = await readAutoLaunch();
+      willPromptCredsOnLaunch = shouldPromptCredsOnLaunch(
+        mode: mode,
+        isLaunchFromStartUp: widget.isLaunchFromStartUp,
+        autoLaunchEnabled: autoLaunch,
+        isPostUpdateRelaunch: isPostUpdateRelaunch,
+      );
+    } catch (e) {
+      appLog('LOGIN-CREDS', 'failed to compute willPrompt, assuming off: $e');
+    }
+
+    final coreArgs = <String>[
+      homeDirArg,
+      '-port=$port',
+      '-secret=$secret',
+      if (!willPromptCredsOnLaunch) '-auto_start',
+    ];
     final process = ProcessManager(
       corePath,
-      [homeDirArg, '-port=$port', '-secret=$secret', '-auto_start'],
+      coreArgs,
       needElevate,
       serviceClient: winSvcClient,
       skipInitialPortScan: true,
@@ -1175,6 +1209,22 @@ class _HomeState extends State<Home>
   /// process, before any auto-connect, and never on tray restore, watchdog
   /// restart, or sleep/wake (later [isCoreReady] transitions take the normal
   /// path because [_handledLoginCredsPrompt] is already set).
+  /// Reads and clears the post-update relaunch marker exactly once per process.
+  /// Both [_init] (for the `-auto_start` decision) and [_runStartupConnectFlow]
+  /// (for the prompt decision) call this; the first call consumes the prefs
+  /// marker and caches the boolean so both observe the identical value.
+  Future<bool> _consumePostUpdateRelaunchOnce() async {
+    if (_consumedPostUpdateRelaunch) return _isPostUpdateRelaunch;
+    _consumedPostUpdateRelaunch = true;
+    try {
+      _isPostUpdateRelaunch = await consumeRecentPostUpdateRelaunch();
+    } catch (e) {
+      appLog('LOGIN-CREDS', 'failed to consume post-update relaunch marker: $e');
+      _isPostUpdateRelaunch = false;
+    }
+    return _isPostUpdateRelaunch;
+  }
+
   Future<void> _runStartupConnectFlow() async {
     final mgr = coreManager;
 
@@ -1183,16 +1233,44 @@ class _HomeState extends State<Home>
       _handledLoginCredsPrompt = true;
       try {
         final mode = await readPromptCredsOnLoginMode();
+        final autoLaunch = await readAutoLaunch();
+        final isPostUpdateRelaunch = await _consumePostUpdateRelaunchOnce();
+        // Upgrade migration: a user who enabled promptCredsOnLogin on an early
+        // beta (v1.50.172/173) set it in lux_prefs.json before the core
+        // `Setting.promptCredsOnLogin` field existed in config.json. Best-effort
+        // mirror the prefs mode into core config once on startup so Go's
+        // AutoStartOnBoot and the Windows LuxCoreService pick it up on the next
+        // boot without the user having to re-toggle the setting. A
+        // promptCredsOnLogin-only change is NOT a mode change, so saveSetting
+        // never starts a stopped core (see CoreManager.saveSetting).
+        if (mgr != null) {
+          try {
+            final setting = await mgr.getSetting();
+            if (setting.promptCredsOnLogin != mode) {
+              await mgr.setSetting(setting.copyWith(promptCredsOnLogin: mode));
+              appLog('LOGIN-CREDS',
+                  'synced promptCredsOnLogin prefs mode "$mode" into core config');
+            }
+          } catch (_) {}
+        }
         if (mgr != null &&
             shouldPromptCredsOnLaunch(
               mode: mode,
               isLaunchFromStartUp: widget.isLaunchFromStartUp,
+              autoLaunchEnabled: autoLaunch,
+              isPostUpdateRelaunch: isPostUpdateRelaunch,
             )) {
-          await _promptForFreshCredentialsOnLaunch(mgr);
-          // Skip auto-connect this launch — wait for the user to sign in. We
-          // still run setAutoLaunch so the OS login item stays consistent.
-          await setAutoLaunch(mgr);
-          return;
+          final opened = await _promptForFreshCredentialsOnLaunch(mgr);
+          if (opened) {
+            // A prompt was opened — skip auto-connect this launch and wait for
+            // the user to sign in. We still run setAutoLaunch so the OS login
+            // item stays consistent.
+            await setAutoLaunch(mgr);
+            return;
+          }
+          // No proxy qualified for prompting (e.g. only direct/shadowsocks or
+          // no-auth proxies). Fall through to the normal initClient /
+          // auto-connect path instead of leaving Lux idle.
         }
       } catch (e) {
         // Never let the shared-computer flow block normal startup: fall through
@@ -1230,83 +1308,57 @@ class _HomeState extends State<Home>
   /// previous user's credentials, then bring Lux to the front and open the
   /// credentials prompt. Best-effort per proxy so one failure never blocks the
   /// rest.
-  Future<void> _promptForFreshCredentialsOnLaunch(CoreManager mgr) async {
-    // Clear every proxy's saved password, then decide which proxies to prompt.
-    // Done in two passes so the prompt ordering (selected proxy first) and the
-    // post-cancel edge case are handled by a pure, unit-tested helper rather
-    // than inline control flow.
-    final descriptors = <StartupCredentialProxy>[];
-    String? selectedId;
-    try {
-      final list = await mgr.getProxyList();
-      selectedId = list.id;
-      for (final proxy in list.proxies) {
-        final hasInlinePassword =
-            proxy.password != null && proxy.password!.isNotEmpty;
-        final hasInlineAuth =
-            (proxy.username != null && proxy.username!.isNotEmpty) ||
-                hasInlinePassword;
-        // The list endpoint strips passwords, so also ask the core directly.
-        final hasStored =
-            hasInlineAuth || await mgr.hasStoredPassword(proxy.id);
-        var cleared = false;
-        if (hasStored) {
-          cleared = await mgr.resetProxyPasswordSafe(proxy.id);
-        }
-        // After a successful clear the password is empty. Otherwise the inline
-        // password field (if any) still reflects its state.
-        final hasEmptyPassword = cleared || !hasInlinePassword;
-        descriptors.add(StartupCredentialProxy(
-          id: proxy.id,
-          username: proxy.username,
-          hasEmptyPassword: hasEmptyPassword,
-          clearedThisRun: cleared,
-        ));
-      }
-    } catch (e) {
-      appLog('LOGIN-CREDS', 'failed to enumerate/clear proxy passwords: $e');
-    }
-
-    final promptIds =
-        selectStartupCredentialPromptIds(descriptors, selectedId: selectedId);
-
-    // If the core already started the tunnel (pre-start before Flutter
-    // attached), stop it so nothing flows under the previous credentials.
-    try {
-      final started = await mgr.getIsStarted().catchError((_) => false);
-      if (started) {
-        await mgr.manualStop();
-        appLog('LOGIN-CREDS',
-            'stopped pre-started core so traffic waits for new credentials');
-      } else {
-        // Ensure watchdog does not auto-resume under old intent.
-        mgr.appState.userWantsRunning = false;
-      }
-    } catch (e) {
-      appLog('LOGIN-CREDS', 'failed to stop pre-started core: $e');
-    }
-
-    appLog('LOGIN-CREDS',
-        'prompting for ${promptIds.length} proxy credential(s) on launch');
-
-    // Bring Lux to the foreground even when launched via launch_from_startup,
-    // because the user must sign in before anything connects.
-    try {
-      await windowManager.show();
-      await windowManager.focus();
-    } catch (_) {}
-
-    // Reconnect after the user signs in only if auto-connect is on, matching
-    // the normal launch behaviour (which would have auto-connected). On a
-    // manual-connect setup we leave Lux disconnected until the user connects.
+  ///
+  /// Returns true when a credential prompt was opened (so the caller must skip
+  /// auto-connect), false when no proxy qualified for prompting (so the caller
+  /// falls through to the normal initClient / auto-connect path).
+  Future<bool> _promptForFreshCredentialsOnLaunch(CoreManager mgr) async {
+    // Reconnect after sign-in only if auto-connect is on, matching the normal
+    // launch behaviour. Resolved up front so the injectable helper's openPrompt
+    // callback can pass it to the credential dialog.
     final startAfterSave = await readAutoConnect().catchError((_) => false);
+    // Ensure watchdog does not auto-resume under old intent while we wait for
+    // the user to sign in.
+    mgr.appState.userWantsRunning = false;
 
-    // Open the existing credential-expired dialog. It tolerates an empty list
-    // (no-op) so a shared computer with no stored-credential proxies does not
-    // pop a dialog with nothing to edit.
-    if (promptIds.isNotEmpty) {
-      await _handleCredentialExpired(promptIds, startAfterSave: startAfterSave);
-    }
+    final result = await executeStartupCredentialPrompt(
+      getManagerStatus: () => mgr.getManagerStatus(),
+      manualStop: () => mgr.manualStop(),
+      getProxyList: () async {
+        final list = await mgr.getProxyList();
+        return (
+          proxies: list.proxies
+              .map((p) => StartupProxyInfo(
+                    id: p.id,
+                    type: p.type,
+                    username: p.username,
+                    hasInlinePassword:
+                        p.password != null && p.password!.isNotEmpty,
+                  ))
+              .toList(),
+          selectedId: list.id,
+        );
+      },
+      hasStoredPassword: (id) => mgr.hasStoredPassword(id),
+      resetProxyPassword: (id) => mgr.resetProxyPasswordSafe(id),
+      readPendingIds: readPromptCredsPendingIds,
+      writePendingIds: writePromptCredsPendingIds,
+      openPrompt: (promptIds) async {
+        // Bring Lux to the foreground even when launched via launch_from_startup,
+        // because the user must sign in before anything connects.
+        try {
+          await windowManager.show();
+          await windowManager.focus();
+        } catch (_) {}
+        await _handleCredentialExpired(
+          promptIds,
+          startAfterSave: startAfterSave,
+          clearUsernameForReauth: true,
+        );
+      },
+      log: (m) => appLog('LOGIN-CREDS', m),
+    );
+    return result.opened;
   }
 
   /// When proxy credentials expire / stop authenticating and ALL proxies are
@@ -1316,6 +1368,7 @@ class _HomeState extends State<Home>
   Future<void> _handleCredentialExpired(
     List<String> proxyIds, {
     bool startAfterSave = false,
+    bool clearUsernameForReauth = false,
   }) async {
     if (proxyIds.isEmpty) return;
     if (_credentialDialogOpen) return;
@@ -1347,6 +1400,7 @@ class _HomeState extends State<Home>
             coreManager: coreManager!,
             initialValue: detail,
             focusPasswordForReauth: true,
+            clearUsernameForReauth: clearUsernameForReauth,
             // Validate the freshly-saved credentials via testProxyDelayDetailed
             // so only genuine 407 auth failures blame the password, while
             // network/PAC outages report an honest unreachable message and
@@ -1387,6 +1441,9 @@ class _HomeState extends State<Home>
             },
             onSaved: () {
               answered = true;
+              // Credentials saved: drop this proxy from the persisted pending
+              // set so a later launch does not needlessly re-prompt for it.
+              unawaited(removePromptCredsPendingId(proxyId));
               // Credentials saved and (when startAfterSave) the core was started
               // in reconnectAfterSave above. Sync app state and the tray so the
               // UI reflects the running core. On a cancel/close without save,

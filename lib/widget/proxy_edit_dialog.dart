@@ -42,6 +42,13 @@ class ProxyEditDialog extends StatefulWidget {
   /// the credential-expiry flow.
   final bool focusPasswordForReauth;
 
+  /// When true, start with an EMPTY username field instead of pre-filling the
+  /// previous user's username. Used by the shared/community-computer startup
+  /// flow so a new person signs in fresh rather than inheriting the prior
+  /// user's username. Defaults to false so the normal re-auth flow keeps the
+  /// existing username.
+  final bool clearUsernameForReauth;
+
   /// Optional action run AFTER the proxy is saved but BEFORE the dialog closes
   /// (used by the credential-expiry flow to restart the core with the new
   /// credentials). If it throws, the dialog stays open with an error so the
@@ -55,6 +62,7 @@ class ProxyEditDialog extends StatefulWidget {
     this.initialValue,
     required this.onSaved,
     this.focusPasswordForReauth = false,
+    this.clearUsernameForReauth = false,
     this.reconnectAfterSave,
   });
 
@@ -96,7 +104,9 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
     _name = iv?.name ?? '';
     _server = iv?.server ?? '';
     _port = iv?.port ?? 1080;
-    _username = iv?.raw['username'] as String? ?? '';
+    _username = widget.clearUsernameForReauth
+        ? ''
+        : (iv?.raw['username'] as String? ?? '');
     _type = iv?.type ?? 'http';
     _passwordMode = iv?.raw['passwordMode'] as String? ?? 'persistent';
     _passwordTTLMinutes = (iv?.raw['passwordTTLMinutes'] as num?)?.toInt() ?? 60;

@@ -1365,6 +1365,9 @@ Future<void> downloadAndInstall(
         'rm -f /tmp/lux_reopen.sh\n',
       );
       await Process.run('chmod', ['+x', relaunchScript.path]);
+      // Mark this as a post-update relaunch so the relaunched app's shared-
+      // computer flow never mistakes it for an OS login and logs the user out.
+      await writePostUpdateRelaunchAt();
       await Process.start('bash', [relaunchScript.path],
           mode: ProcessStartMode.detached);
       await Future.delayed(const Duration(milliseconds: 300));
@@ -1405,6 +1408,10 @@ Future<void> downloadAndInstall(
       await File(vbsPath).writeAsString(vbs);
 
       appLog('UPDATE', 'launching hidden updater via VBS shim and exiting');
+
+      // Mark this as a post-update relaunch so the relaunched app's shared-
+      // computer flow never mistakes it for an OS login and logs the user out.
+      await writePostUpdateRelaunchAt();
 
       await Process.start(
         'wscript.exe',
