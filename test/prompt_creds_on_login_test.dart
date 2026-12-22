@@ -3,9 +3,53 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lux/core/core_config.dart';
+import 'package:lux/core/core_manager.dart';
 import 'package:lux/util/utils.dart';
 
 import 'test_env.dart';
+
+/// Minimal loopback stand-in for lux_core's HTTP API. Serves a raw `GET
+/// /setting` config and captures the body of the `PUT /setting` that
+/// [CoreManager.saveSetting] sends, so a test can assert what was persisted.
+class _FakeSettingServer {
+  _FakeSettingServer(this.rawSetting);
+
+  final Map<String, dynamic> rawSetting;
+  Map<String, dynamic>? lastPutBody;
+  late final HttpServer _server;
+
+  int get port => _server.port;
+
+  Future<void> start() async {
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server.listen(_handle);
+  }
+
+  Future<void> close() => _server.close(force: true);
+
+  Future<void> _handle(HttpRequest req) async {
+    final path = req.uri.path;
+    if (req.method == 'GET' && path == '/setting') {
+      _json(req, 200, {'setting': rawSetting});
+      return;
+    }
+    if (req.method == 'PUT' && path == '/setting') {
+      final body = await utf8.decoder.bind(req).join();
+      lastPutBody = jsonDecode(body) as Map<String, dynamic>;
+      req.response.statusCode = 204;
+      await req.response.close();
+      return;
+    }
+    _json(req, 404, {'error': 'not found'});
+  }
+
+  void _json(HttpRequest req, int status, Map<String, dynamic> data) {
+    req.response.statusCode = status;
+    req.response.headers.contentType = ContentType.json;
+    req.response.write(jsonEncode(data));
+    req.response.close();
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -229,6 +273,69 @@ void main() {
       final back =
           Setting.fromJson({'promptCredsOnLogin': 'bogus'});
       expect(back.promptCredsOnLogin, 'off');
+    });
+  });
+
+  group('CoreManager.saveSetting persists promptCredsOnLogin', () {
+    final prevOverrides = HttpOverrides.current;
+
+    setUp(() => HttpOverrides.global = null);
+    tearDown(() => HttpOverrides.global = prevOverrides);
+
+    // A raw config with the fields saveSetting reads back. Mode and autoLaunch
+    // match the Setting under test so no live restart or auto-launch side
+    // effect fires during the test.
+    Map<String, dynamic> rawConfig() => <String, dynamic>{
+          'mode': 'mixed',
+          'autoLaunch': false,
+          'autoConnect': true,
+          'defaultInterface': '',
+          'localServer': {'port': 1090, 'allowLan': false},
+          'bypassCidrs': <String>[],
+          'sendAppIdentity': true,
+          'appIdentitySecret': '',
+          'dns': {'server': <String, dynamic>{}},
+          'hijackDns': {'enabled': false},
+          'autoMode': {
+            'enabled': false,
+            'type': 'fallback',
+            'url': 'https://google.com',
+          },
+        };
+
+    Future<Map<String, dynamic>?> putBodyFor(String mode) async {
+      final server = _FakeSettingServer(rawConfig());
+      await server.start();
+      addTearDown(server.close);
+
+      final mgr = CoreManager(
+        '127.0.0.1:${server.port}',
+        null,
+        'test-token',
+        () {},
+        isWindowsOverride: false,
+        isMacOSOverride: false,
+      );
+
+      await mgr.saveSetting(
+        const Setting().copyWith(promptCredsOnLogin: mode),
+      );
+      return server.lastPutBody;
+    }
+
+    for (final mode in const ['off', 'login', 'always']) {
+      test('sends "$mode" in the PUT /setting body', () async {
+        final body = await putBodyFor(mode);
+        expect(body, isNotNull);
+        expect(body!['promptCredsOnLogin'], mode);
+      });
+    }
+
+    test('clamps an unknown mode to off in the PUT body', () async {
+      // copyWith normalizes, so an invalid value lands as 'off' on the wire.
+      final body = await putBodyFor('bogus');
+      expect(body, isNotNull);
+      expect(body!['promptCredsOnLogin'], 'off');
     });
   });
 

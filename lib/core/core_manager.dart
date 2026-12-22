@@ -2211,6 +2211,12 @@ class CoreManager {
     raw['sendAppIdentity'] = setting.sendAppIdentity;
     raw['appIdentitySecret'] = setting.appIdentitySecret;
 
+    // Shared-computer prompt-for-credentials mode. Persisted into config.json so
+    // Go's AutoStartOnBoot and the Windows LuxCoreService honour it at boot/login
+    // (SettingCfg.PromptCredsOnLogin, `promptCredsOnLogin` JSON key).
+    raw['promptCredsOnLogin'] =
+        normalizePromptCredsOnLoginMode(setting.promptCredsOnLogin);
+
     if (setting.blockQuic != null) raw['blockQuic'] = setting.blockQuic;
     if (setting.shouldFindProcess != null) raw['shouldFindProcess'] = setting.shouldFindProcess;
     if (setting.sensitiveInfoMode != null) raw['sensitiveInfoMode'] = setting.sensitiveInfoMode;
