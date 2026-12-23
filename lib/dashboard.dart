@@ -218,6 +218,7 @@ class _DashboardState extends State<Dashboard> with WindowListener {
   }
 
   void onCurProxyInfoChange(String info) {
+    if (!mounted || info == curProxyInfo) return;
     setState(() => curProxyInfo = info);
   }
 

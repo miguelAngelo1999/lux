@@ -50,6 +50,28 @@ class _TrafficSparklinePainter extends CustomPainter {
   final Color baselineColor;
   final bool showGradient;
 
+  late final Paint _baselinePaint = Paint()
+    ..color = baselineColor
+    ..strokeWidth = 0.75;
+  late final Paint _upPaint = Paint()
+    ..color = upColor
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  late final Paint _downPaint = Paint()
+    ..color = downColor
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.35
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  Paint? _fillPaint;
+
+  Size? _cachedSize;
+  Path? _cachedUpPath;
+  Path? _cachedDownPath;
+  Path? _cachedFillPath;
+
   _TrafficSparklinePainter({
     required this.downSamples,
     required this.upSamples,
@@ -64,61 +86,63 @@ class _TrafficSparklinePainter extends CustomPainter {
     if (size.width <= 2 || size.height <= 2) return;
 
     final baseY = size.height - 1.0;
-    final baselinePaint = Paint()
-      ..color = baselineColor
-      ..strokeWidth = 0.75;
-    canvas.drawLine(Offset(0, baseY), Offset(size.width, baseY), baselinePaint);
+    canvas.drawLine(Offset(0, baseY), Offset(size.width, baseY), _baselinePaint);
 
-    final peak = _findPeak(downSamples, upSamples);
-    if (peak <= 0) return;
+    if (_cachedSize != size) {
+      _cachedSize = size;
+      _cachedUpPath = null;
+      _cachedDownPath = null;
+      _cachedFillPath = null;
+      _fillPaint = null;
 
-    // Minimum 4 KB/s scale keeps tiny idle background keepalives calm instead
-    // of pegging the graph to 100%.
-    final scaleMax = math.max(peak, 4096.0);
-    final usableHeight = size.height - 2.5;
+      final peak = _findPeak(downSamples, upSamples);
+      if (peak > 0) {
+        // Minimum 4 KB/s scale keeps tiny idle background keepalives calm
+        // instead of pegging the graph to 100%.
+        final scaleMax = math.max(peak, 4096.0);
+        final usableHeight = size.height - 2.5;
 
-    if (upSamples.isNotEmpty) {
-      final upPath = _buildSmoothPath(upSamples, size.width, usableHeight, scaleMax);
-      canvas.drawPath(
-        upPath,
-        Paint()
-          ..color = upColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round,
-      );
+        if (upSamples.isNotEmpty) {
+          _cachedUpPath =
+              _buildSmoothPath(upSamples, size.width, usableHeight, scaleMax);
+        }
+
+        if (downSamples.isNotEmpty) {
+          final downPath =
+              _buildSmoothPath(downSamples, size.width, usableHeight, scaleMax);
+          _cachedDownPath = downPath;
+          if (showGradient) {
+            _cachedFillPath = Path.from(downPath)
+              ..lineTo(size.width, baseY)
+              ..lineTo(_startXFor(downSamples.length, size.width), baseY)
+              ..close();
+            _fillPaint = Paint()
+              ..shader = LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  downColor.withValues(alpha: 0.22),
+                  downColor.withValues(alpha: 0.0),
+                ],
+              ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+          }
+        }
+      }
     }
 
-    if (downSamples.isNotEmpty) {
-      final downPath =
-          _buildSmoothPath(downSamples, size.width, usableHeight, scaleMax);
-      if (showGradient) {
-        final fillPath = Path.from(downPath)
-          ..lineTo(size.width, baseY)
-          ..lineTo(_startXFor(downSamples.length, size.width), baseY)
-          ..close();
-        final fillPaint = Paint()
-          ..shader = LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              downColor.withValues(alpha: 0.22),
-              downColor.withValues(alpha: 0.0),
-            ],
-          ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+    final upPath = _cachedUpPath;
+    if (upPath != null) {
+      canvas.drawPath(upPath, _upPaint);
+    }
+
+    final downPath = _cachedDownPath;
+    if (downPath != null) {
+      final fillPath = _cachedFillPath;
+      final fillPaint = _fillPaint;
+      if (fillPath != null && fillPaint != null) {
         canvas.drawPath(fillPath, fillPaint);
       }
-
-      canvas.drawPath(
-        downPath,
-        Paint()
-          ..color = downColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.35
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round,
-      );
+      canvas.drawPath(downPath, _downPaint);
     }
   }
 
@@ -182,8 +206,14 @@ class _TrafficSparklinePainter extends CustomPainter {
     if (old.downColor != downColor ||
         old.upColor != upColor ||
         old.baselineColor != baselineColor ||
-        old.showGradient != showGradient ||
-        old.downSamples.length != downSamples.length ||
+        old.showGradient != showGradient) {
+      return true;
+    }
+    if (identical(old.downSamples, downSamples) &&
+        identical(old.upSamples, upSamples)) {
+      return false;
+    }
+    if (old.downSamples.length != downSamples.length ||
         old.upSamples.length != upSamples.length) {
       return true;
     }

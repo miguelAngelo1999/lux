@@ -12,6 +12,7 @@ import 'package:lux/tr.dart';
 import 'package:lux/util/notifier.dart';
 import 'package:lux/util/telemetry.dart' as telem;
 import 'package:lux/util/utils.dart';
+import 'package:lux/util/window_surface.dart';
 import 'package:lux/widget/error/release_mode_error_widget.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -71,6 +72,9 @@ void main(List<String> args) async {
   // "prompt for credentials on login" feature as well as the show-window gate.
   final isLaunchFromStartUp = (Platform.isWindows || Platform.isMacOS) &&
       args.contains(launchFromStartupArg);
+  if (isLaunchFromStartUp) {
+    WindowSurfaceBridge.setWindowVisible(false);
+  }
 
   try {
     await windowManager.ensureInitialized();

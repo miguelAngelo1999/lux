@@ -103,6 +103,8 @@ class MainFlutterWindow: NSWindow {
   private var sidebarWidthConstraint: NSLayoutConstraint?
   private var flutterVC: FlutterViewController?
   private var accessibilityObserver: NSObjectProtocol?
+  private var windowObservers: [NSObjectProtocol] = []
+  private var lastReportedVisibility: Bool?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -140,6 +142,8 @@ class MainFlutterWindow: NSWindow {
       switch call.method {
       case "getSurfaceTier":
         result(self.currentSurfaceTier())
+      case "isWindowVisible":
+        result(self.isEffectivelyVisible())
       case "setAppearance":
         let mode = (call.arguments as? [String: Any])?["mode"] as? String ?? "system"
         DispatchQueue.main.async {
@@ -166,6 +170,8 @@ class MainFlutterWindow: NSWindow {
       self.refreshSurfaceTransparency()
       self.surfaceChannel?.invokeMethod("onSurfaceTierChanged", arguments: self.currentSurfaceTier())
     }
+
+    setupVisibilityObservers()
 
     // LaunchAtLogin channel (SMAppService on macOS 13+, LaunchAgent on macOS 11–12)
     FlutterMethodChannel(
@@ -311,6 +317,51 @@ class MainFlutterWindow: NSWindow {
   deinit {
     if let obs = accessibilityObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(obs)
+    }
+    let nc = NotificationCenter.default
+    for obs in windowObservers {
+      nc.removeObserver(obs)
+    }
+    windowObservers.removeAll()
+  }
+
+  private func isEffectivelyVisible() -> Bool {
+    if NSApp.isHidden || self.isMiniaturized || !self.isVisible {
+      return false
+    }
+    return self.occlusionState.contains(.visible)
+  }
+
+  private func reportVisibilityIfChanged() {
+    let visible = isEffectivelyVisible()
+    guard lastReportedVisibility != visible else { return }
+    lastReportedVisibility = visible
+    surfaceChannel?.invokeMethod("onWindowVisibilityChanged", arguments: visible)
+  }
+
+  private func setupVisibilityObservers() {
+    let nc = NotificationCenter.default
+    let windowNotifications: [Notification.Name] = [
+      NSWindow.didChangeOcclusionStateNotification,
+      NSWindow.didMiniaturizeNotification,
+      NSWindow.didDeminiaturizeNotification,
+      NSWindow.didBecomeKeyNotification,
+    ]
+    for name in windowNotifications {
+      let token = nc.addObserver(forName: name, object: self, queue: .main) { [weak self] _ in
+        self?.reportVisibilityIfChanged()
+      }
+      windowObservers.append(token)
+    }
+    let appNotifications: [Notification.Name] = [
+      NSApplication.didHideNotification,
+      NSApplication.didUnhideNotification,
+    ]
+    for name in appNotifications {
+      let token = nc.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
+        self?.reportVisibilityIfChanged()
+      }
+      windowObservers.append(token)
     }
   }
 

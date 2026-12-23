@@ -35,6 +35,17 @@ enum WindowSurfaceTier {
 class WindowSurfaceBridge {
   static const _channel = MethodChannel('lux_window_surface');
 
+  /// Tracks whether the host window is currently visible and unoccluded.
+  /// Starts `true` so existing widget tests default to active UI rendering;
+  /// `main.dart` sets this to `false` when launched hidden at login.
+  static final ValueNotifier<bool> windowVisibleNotifier =
+      ValueNotifier<bool>(true);
+
+  static void setWindowVisible(bool visible) {
+    if (windowVisibleNotifier.value == visible) return;
+    windowVisibleNotifier.value = visible;
+  }
+
   static Future<WindowSurfaceTier> queryTier() async {
     if (!Platform.isMacOS) return WindowSurfaceTier.opaque;
     try {
@@ -42,6 +53,15 @@ class WindowSurfaceBridge {
       return WindowSurfaceTier.parse(raw);
     } catch (_) {
       return WindowSurfaceTier.opaque;
+    }
+  }
+
+  static Future<bool?> queryWindowVisible() async {
+    if (!Platform.isMacOS) return null;
+    try {
+      return await _channel.invokeMethod<bool>('isWindowVisible');
+    } catch (_) {
+      return null;
     }
   }
 
@@ -67,8 +87,13 @@ class WindowSurfaceBridge {
   static void listenTierChanges(void Function(WindowSurfaceTier tier) onTier) {
     if (!Platform.isMacOS) return;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onSurfaceTierChanged') {
-        onTier(WindowSurfaceTier.parse(call.arguments as String?));
+      switch (call.method) {
+        case 'onSurfaceTierChanged':
+          onTier(WindowSurfaceTier.parse(call.arguments as String?));
+        case 'onWindowVisibilityChanged':
+          if (call.arguments is bool) {
+            setWindowVisible(call.arguments as bool);
+          }
       }
     });
   }

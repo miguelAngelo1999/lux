@@ -370,7 +370,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('LuxStatusPulseDot animates when enabled and stops when inactive',
+    testWidgets('LuxStatusPulseDot stays static and settles without continuous ticks',
         (tester) async {
       LuxStatusPulseDot.allowContinuousPulseInTests = true;
       addTearDown(() => LuxStatusPulseDot.allowContinuousPulseInTests = false);
@@ -387,8 +387,9 @@ void main() {
           ),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.byType(AnimatedBuilder), findsWidgets);
+      await tester.pumpAndSettle();
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(
         const MaterialApp(
@@ -403,6 +404,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(tester.binding.hasScheduledFrame, isFalse);
       expect(tester.takeException(), isNull);
     });
 

@@ -28,6 +28,9 @@ class ConnectionEntry {
     required this.download,
   });
 
+  static final RegExp _pathSepRegExp = RegExp(r'[/\\]');
+  static final RegExp _ipv4RegExp = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
+
   factory ConnectionEntry.fromJson(Map<String, dynamic> j) {
     final meta = j['metadata'] as Map<String, dynamic>? ?? {};
     final domain = j['domain'] as String? ?? '';
@@ -39,7 +42,7 @@ class ConnectionEntry {
     final rule = j['rule'] as Map<String, dynamic>? ?? {};
     final rawProcess = meta['processPath'] as String? ?? '';
     final processName =
-        rawProcess.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).lastOrNull ?? '';
+        rawProcess.split(_pathSepRegExp).where((p) => p.isNotEmpty).lastOrNull ?? '';
     return ConnectionEntry(
       id: (j['id'] as String? ?? '').toString(),
       network: meta['network'] as String? ?? '',
@@ -66,8 +69,24 @@ class ConnectionEntry {
     return h;
   }
 
-  bool get isIpHost =>
-      RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(cleanHost);
+  bool get isIpHost => _ipv4RegExp.hasMatch(cleanHost);
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is ConnectionEntry &&
+        other.id == id &&
+        other.network == network &&
+        other.host == host &&
+        other.rule == rule &&
+        other.process == process &&
+        other.upload == upload &&
+        other.download == download;
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, network, host, rule, process, upload, download);
 }
 
 class ConnectionsPage extends StatefulWidget {
@@ -91,8 +110,11 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   void initState() {
     super.initState();
     _connect();
-    _searchCtrl.addListener(
-        () => setState(() => _search = _searchCtrl.text.toLowerCase()));
+    _searchCtrl.addListener(() {
+      final next = _searchCtrl.text.toLowerCase();
+      if (next == _search) return;
+      setState(() => _search = next);
+    });
   }
 
   void _scheduleRetry() {
@@ -127,7 +149,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
             final conns = connList
                 .map((e) => ConnectionEntry.fromJson(e as Map<String, dynamic>))
                 .toList();
-            if (mounted) {
+            if (mounted && !_sameConnections(_conns, conns)) {
               setState(() {
                 _conns
                   ..clear()
@@ -148,6 +170,17 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       debugPrint('Connections connect error: $e');
       if (mounted) _scheduleRetry();
     }
+  }
+
+  static bool _sameConnections(
+    List<ConnectionEntry> a,
+    List<ConnectionEntry> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   List<ConnectionEntry> get _filtered {

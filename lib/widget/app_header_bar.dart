@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lux/model/app.dart';
 import 'package:lux/theme.dart';
@@ -15,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/app_log.dart';
 import 'package:lux/util/visual_performance.dart';
+import 'package:lux/util/window_surface.dart';
 
 import '../core/core_config.dart';
 import '../core/core_manager.dart';
@@ -48,10 +50,42 @@ class _State extends State<AppHeaderBar> with WindowListener {
   WebSocketChannel? runtimeStatusChannel;
   StreamSubscription? _runtimeStatusSubscription;
   Timer? _statusPollTimer;
+  bool _isWindowHidden = false;
 
   /// Windows draws its own caption buttons because hiding the native title
   /// bar removes them, so the maximised state has to be tracked here.
   bool isMaximized = false;
+
+  void _syncStatusPollTimer() {
+    if (_isWindowHidden || runtimeStatusChannel != null) {
+      _statusPollTimer?.cancel();
+      _statusPollTimer = null;
+      return;
+    }
+    _statusPollTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!mounted || _isWindowHidden || runtimeStatusChannel != null) {
+        _syncStatusPollTimer();
+        return;
+      }
+      if (!isLoadingSwitch && !widget.coreManager.isRestartingCore) {
+        refreshIsStarted();
+        refreshCurProxyInfo();
+      }
+    });
+  }
+
+  void _onWindowVisibilityChanged() {
+    _setWindowHidden(!WindowSurfaceBridge.windowVisibleNotifier.value);
+  }
+
+  void _setWindowHidden(bool hidden) {
+    final wasHidden = _isWindowHidden;
+    _isWindowHidden = hidden;
+    _syncStatusPollTimer();
+    if (wasHidden && !hidden && mounted) {
+      refreshData();
+    }
+  }
 
   Future<void> refreshData() async {
     if (!isLoadingSwitch) {
@@ -70,9 +104,11 @@ class _State extends State<AppHeaderBar> with WindowListener {
       final value = await widget.coreManager.getIsStarted();
       if (!mounted) return;
       if (!isLoadingSwitch) {
-        setState(() {
-          isStarted = value;
-        });
+        if (value != isStarted) {
+          setState(() {
+            isStarted = value;
+          });
+        }
         Provider.of<AppStateModel>(context, listen: false)
             .updateIsStarted(value);
       }
@@ -83,9 +119,9 @@ class _State extends State<AppHeaderBar> with WindowListener {
     try {
       final value = await widget.coreManager.getCurProxyInfo();
       if (!mounted) return;
-      setState(() {
+      if (value != widget.curProxyInfo) {
         widget.onCurProxyInfoChange(value);
-      });
+      }
     } catch (_) {}
   }
 
@@ -93,9 +129,12 @@ class _State extends State<AppHeaderBar> with WindowListener {
     try {
       final value = await widget.coreManager.getRuleList();
       if (!mounted) return;
-      setState(() {
-        ruleList = value;
-      });
+      if (value.selectedId != ruleList.selectedId ||
+          !listEquals(value.rules, ruleList.rules)) {
+        setState(() {
+          ruleList = value;
+        });
+      }
     } catch (_) {}
   }
 
@@ -210,6 +249,8 @@ class _State extends State<AppHeaderBar> with WindowListener {
 
   @override
   void dispose() {
+    WindowSurfaceBridge.windowVisibleNotifier
+        .removeListener(_onWindowVisibilityChanged);
     windowManager.removeListener(this);
     _statusPollTimer?.cancel();
     _statusPollTimer = null;
@@ -227,21 +268,31 @@ class _State extends State<AppHeaderBar> with WindowListener {
       } catch (e) {
         appLog('WS', 'runtime-status ready error: $e');
         widget.coreManager.clearRuntimeStatusChannel();
+        if (mounted) _syncStatusPollTimer();
         return;
       }
       if (!mounted) return;
       runtimeStatusChannel = channel;
+      _syncStatusPollTimer();
       _runtimeStatusSubscription?.cancel();
       _runtimeStatusSubscription = channel.stream.listen(
         (message) {
           try {
             RuntimeStatus value = RuntimeStatus.fromJson(json.decode(message));
             if (mounted && !isLoadingSwitch) {
-              setState(() {
-                isStarted = value.isStarted;
-              });
+              if (value.isStarted != isStarted) {
+                setState(() {
+                  isStarted = value.isStarted;
+                });
+              }
               Provider.of<AppStateModel>(context, listen: false)
                   .updateIsStarted(value.isStarted);
+              final reportedProxy =
+                  value.name.isNotEmpty ? value.name : value.addr;
+              if (reportedProxy.isNotEmpty &&
+                  reportedProxy != widget.curProxyInfo) {
+                widget.onCurProxyInfoChange(reportedProxy);
+              }
             }
           } catch (e) {
             appLog('WS', 'runtime-status decode error: $e');
@@ -253,23 +304,29 @@ class _State extends State<AppHeaderBar> with WindowListener {
           _runtimeStatusSubscription = null;
           runtimeStatusChannel = null;
           widget.coreManager.clearRuntimeStatusChannel();
+          if (mounted) _syncStatusPollTimer();
         },
         onDone: () {
           _runtimeStatusSubscription?.cancel();
           _runtimeStatusSubscription = null;
           runtimeStatusChannel = null;
           widget.coreManager.clearRuntimeStatusChannel();
+          if (mounted) _syncStatusPollTimer();
         },
       );
     }).catchError((e) {
       appLog('WS', 'runtime-status connection failed: $e');
       widget.coreManager.clearRuntimeStatusChannel();
+      if (mounted) _syncStatusPollTimer();
     });
   }
 
   @override
   void initState() {
     super.initState();
+    _isWindowHidden = !WindowSurfaceBridge.windowVisibleNotifier.value;
+    WindowSurfaceBridge.windowVisibleNotifier
+        .addListener(_onWindowVisibilityChanged);
     windowManager.addListener(this);
     if (Platform.isWindows) {
       windowManager.isMaximized().then((value) {
@@ -278,21 +335,29 @@ class _State extends State<AppHeaderBar> with WindowListener {
     }
     refreshData();
     _initRuntimeStatusChannel();
-
-    // Periodic polling ensures toggle state stays in sync even if WebSocket
-    // drops or on startup before auto-connect kicks in.
-    _statusPollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (!mounted) return;
-      if (!isLoadingSwitch && !widget.coreManager.isRestartingCore) {
-        refreshIsStarted();
-        refreshCurProxyInfo();
-      }
-    });
+    _syncStatusPollTimer();
   }
 
   @override
   void onWindowFocus() {
+    _isWindowHidden = false;
+    _syncStatusPollTimer();
     refreshData();
+  }
+
+  @override
+  void onWindowMinimize() {
+    _setWindowHidden(true);
+  }
+
+  @override
+  void onWindowRestore() {
+    _setWindowHidden(false);
+  }
+
+  @override
+  void onWindowClose() {
+    _setWindowHidden(true);
   }
 
   @override

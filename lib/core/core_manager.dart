@@ -1807,7 +1807,13 @@ class CoreManager {
   }
 
   void clearTrafficChannel() {
+    final old = _trafficChannel;
     _trafficChannel = null;
+    if (old != null) {
+      try {
+        unawaited(old.sink.close());
+      } catch (_) {}
+    }
   }
 
   void clearEventChannel() {

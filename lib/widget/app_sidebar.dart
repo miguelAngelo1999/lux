@@ -66,17 +66,58 @@ class AppSidebar extends StatefulWidget {
   State<AppSidebar> createState() => _AppSidebarState();
 }
 
+class _TrafficSnapshot {
+  final TrafficState? data;
+  final List<double> downSamples;
+  final List<double> upSamples;
+  final int proxyDownSpeed;
+  final int directDownSpeed;
+  final int proxyUpSpeed;
+  final int directUpSpeed;
+  final int proxyDownTotal;
+  final int proxyUpTotal;
+  final int directDownTotal;
+  final int directUpTotal;
+
+  const _TrafficSnapshot({
+    this.data,
+    this.downSamples = const [],
+    this.upSamples = const [],
+    this.proxyDownSpeed = 0,
+    this.directDownSpeed = 0,
+    this.proxyUpSpeed = 0,
+    this.directUpSpeed = 0,
+    this.proxyDownTotal = 0,
+    this.proxyUpTotal = 0,
+    this.directDownTotal = 0,
+    this.directUpTotal = 0,
+  });
+
+  bool matchesRaw(TrafficData raw) =>
+      data != null &&
+      proxyDownSpeed == raw.speed.proxy.download &&
+      directDownSpeed == raw.speed.direct.download &&
+      proxyUpSpeed == raw.speed.proxy.upload &&
+      directUpSpeed == raw.speed.direct.upload &&
+      proxyDownTotal == raw.total.proxy.download &&
+      proxyUpTotal == raw.total.proxy.upload &&
+      directDownTotal == raw.total.direct.download &&
+      directUpTotal == raw.total.direct.upload;
+}
+
 class _AppSidebarState extends State<AppSidebar> with WindowListener {
   Setting? _setting;
   ProxyMode _proxyMode = ProxyMode.tun;
   bool _sensitiveInfo = false;
   bool _savingSetting = false;
-  TrafficState? _trafficData;
+  final ValueNotifier<_TrafficSnapshot> _trafficNotifier =
+      ValueNotifier<_TrafficSnapshot>(const _TrafficSnapshot());
   final List<double> _downHistory = [];
   final List<double> _upHistory = [];
   static const int _maxTrafficSamples = 28;
   WebSocketChannel? _trafficChannel;
   StreamSubscription? _trafficSub;
+  int _trafficConnectGen = 0;
   bool _isWindowHidden = false;
   int? _hoveredIndex;
   double? _lastSyncedWidth;
@@ -128,62 +169,140 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   void _onCoreGenerationChanged() {
     if (!mounted) return;
     _refreshSettingsAndVersion();
-    if (_trafficChannel == null) {
+    if (!_isWindowHidden && _trafficChannel == null) {
       _connectTrafficChannel();
     }
   }
 
+  void _disconnectTrafficChannel() {
+    _trafficConnectGen++;
+    _trafficSub?.cancel();
+    _trafficSub = null;
+    final old = _trafficChannel;
+    _trafficChannel = null;
+    if (old != null) {
+      try {
+        unawaited(old.sink.close());
+      } catch (_) {}
+    }
+    widget.coreManager.clearTrafficChannel();
+  }
+
+  void _onWindowVisibilityChanged() {
+    _setWindowHidden(!WindowSurfaceBridge.windowVisibleNotifier.value);
+  }
+
+  void _setWindowHidden(bool hidden) {
+    _isWindowHidden = hidden;
+    if (hidden) {
+      _disconnectTrafficChannel();
+    } else if (mounted && _trafficChannel == null) {
+      _connectTrafficChannel();
+    }
+  }
+
+  void _handleTrafficMessage(dynamic message) {
+    if (_isWindowHidden || !mounted) return;
+    try {
+      final value = TrafficData.fromJson(json.decode(message));
+      final visualTier =
+          Provider.of<AppStateModel>(context, listen: false).visualTier;
+      final prev = _trafficNotifier.value;
+
+      final downBps = value.speed.proxy.download + value.speed.direct.download;
+      final upBps = value.speed.proxy.upload + value.speed.direct.upload;
+      final hasTraffic = downBps > 0 || upBps > 0;
+      final transitionToZero = !hasTraffic &&
+          ((_downHistory.isNotEmpty && _downHistory.last > 0) ||
+              (_upHistory.isNotEmpty && _upHistory.last > 0));
+      final valuesChanged = !prev.matchesRaw(value);
+      final sparklineNeedsClear = !visualTier.enableSparkline &&
+          (_downHistory.isNotEmpty || _upHistory.isNotEmpty);
+
+      if (!valuesChanged && !transitionToZero && !sparklineNeedsClear) {
+        return;
+      }
+
+      List<double> nextDown = prev.downSamples;
+      List<double> nextUp = prev.upSamples;
+      if (visualTier.enableSparkline) {
+        if (hasTraffic || transitionToZero) {
+          _downHistory.add(downBps.toDouble());
+          _upHistory.add(upBps.toDouble());
+          if (_downHistory.length > _maxTrafficSamples) {
+            _downHistory.removeAt(0);
+          }
+          if (_upHistory.length > _maxTrafficSamples) {
+            _upHistory.removeAt(0);
+          }
+          nextDown = List<double>.unmodifiable(_downHistory);
+          nextUp = List<double>.unmodifiable(_upHistory);
+        }
+      } else if (sparklineNeedsClear) {
+        _downHistory.clear();
+        _upHistory.clear();
+        nextDown = const [];
+        nextUp = const [];
+      }
+
+      _trafficNotifier.value = _TrafficSnapshot(
+        data: TrafficState(rawData: value),
+        downSamples: nextDown,
+        upSamples: nextUp,
+        proxyDownSpeed: value.speed.proxy.download,
+        directDownSpeed: value.speed.direct.download,
+        proxyUpSpeed: value.speed.proxy.upload,
+        directUpSpeed: value.speed.direct.upload,
+        proxyDownTotal: value.total.proxy.download,
+        proxyUpTotal: value.total.proxy.upload,
+        directDownTotal: value.total.direct.download,
+        directUpTotal: value.total.direct.upload,
+      );
+    } catch (_) {}
+  }
+
   void _connectTrafficChannel() {
+    if (_isWindowHidden || !mounted) return;
+    final gen = ++_trafficConnectGen;
     _trafficSub?.cancel();
     _trafficSub = null;
     widget.coreManager.getTrafficChannel().then((channel) async {
-      if (channel == null || !mounted) return;
+      if (channel == null || !mounted || _isWindowHidden || gen != _trafficConnectGen) {
+        if (channel != null && (_isWindowHidden || !mounted)) {
+          _disconnectTrafficChannel();
+        }
+        return;
+      }
       try {
         await channel.ready;
       } catch (_) {
-        _trafficChannel = null;
-        widget.coreManager.clearTrafficChannel();
+        if (gen == _trafficConnectGen) {
+          _trafficChannel = null;
+          widget.coreManager.clearTrafficChannel();
+        }
         return;
       }
-      if (!mounted) return;
+      if (!mounted || _isWindowHidden || gen != _trafficConnectGen) {
+        try {
+          unawaited(channel.sink.close());
+        } catch (_) {}
+        if (gen == _trafficConnectGen) {
+          _trafficChannel = null;
+          widget.coreManager.clearTrafficChannel();
+        }
+        return;
+      }
       _trafficChannel = channel;
       _trafficSub = _trafficChannel?.stream.listen(
-        (message) {
-          if (_isWindowHidden || !mounted) return;
-          try {
-            final value = TrafficData.fromJson(json.decode(message));
-            final visualTier =
-                Provider.of<AppStateModel>(context, listen: false).visualTier;
-            setState(() {
-              _trafficData = TrafficState(rawData: value);
-              if (visualTier.enableSparkline) {
-                final downBps =
-                    (value.speed.proxy.download + value.speed.direct.download)
-                        .toDouble();
-                final upBps =
-                    (value.speed.proxy.upload + value.speed.direct.upload)
-                        .toDouble();
-                _downHistory.add(downBps);
-                _upHistory.add(upBps);
-                if (_downHistory.length > _maxTrafficSamples) {
-                  _downHistory.removeAt(0);
-                }
-                if (_upHistory.length > _maxTrafficSamples) {
-                  _upHistory.removeAt(0);
-                }
-              } else if (_downHistory.isNotEmpty || _upHistory.isNotEmpty) {
-                _downHistory.clear();
-                _upHistory.clear();
-              }
-            });
-          } catch (_) {}
-        },
+        _handleTrafficMessage,
         onError: (_) {
+          if (gen != _trafficConnectGen) return;
           _trafficSub = null;
           _trafficChannel = null;
           widget.coreManager.clearTrafficChannel();
         },
         onDone: () {
+          if (gen != _trafficConnectGen) return;
           _trafficSub = null;
           _trafficChannel = null;
           widget.coreManager.clearTrafficChannel();
@@ -191,8 +310,10 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
         cancelOnError: true,
       );
     }).catchError((_) {
-      _trafficChannel = null;
-      widget.coreManager.clearTrafficChannel();
+      if (gen == _trafficConnectGen) {
+        _trafficChannel = null;
+        widget.coreManager.clearTrafficChannel();
+      }
     });
   }
 
@@ -354,63 +475,50 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
   @override
   void initState() {
     super.initState();
+    _isWindowHidden = !WindowSurfaceBridge.windowVisibleNotifier.value;
+    WindowSurfaceBridge.windowVisibleNotifier
+        .addListener(_onWindowVisibilityChanged);
     _refreshSettingsAndVersion();
     unawaited(notifier.refreshMacOSNotificationStatus());
     windowManager.addListener(this);
     widget.coreManager.coreGeneration.addListener(_onCoreGenerationChanged);
-    _connectTrafficChannel();
+    if (!_isWindowHidden) {
+      _connectTrafficChannel();
+    }
   }
 
   @override
   void onWindowFocus() {
-    if (_isWindowHidden && mounted) {
-      setState(() => _isWindowHidden = false);
-    } else {
-      _isWindowHidden = false;
-    }
+    _setWindowHidden(false);
     _refreshSettingsAndVersion();
     unawaited(notifier.refreshMacOSNotificationStatus());
-    if (_trafficChannel == null) {
-      _connectTrafficChannel();
-    }
   }
 
   @override
   void onWindowMinimize() {
-    if (!_isWindowHidden && mounted) {
-      setState(() => _isWindowHidden = true);
-    } else {
-      _isWindowHidden = true;
-    }
+    _setWindowHidden(true);
   }
 
   @override
   void onWindowRestore() {
-    if (_isWindowHidden && mounted) {
-      setState(() => _isWindowHidden = false);
-    } else {
-      _isWindowHidden = false;
-    }
-    if (_trafficChannel == null) {
-      _connectTrafficChannel();
-    }
+    _setWindowHidden(false);
   }
 
   @override
   void onWindowClose() {
-    if (!_isWindowHidden && mounted) {
-      setState(() => _isWindowHidden = true);
-    } else {
-      _isWindowHidden = true;
-    }
+    _setWindowHidden(true);
   }
 
   @override
   void dispose() {
+    WindowSurfaceBridge.windowVisibleNotifier
+        .removeListener(_onWindowVisibilityChanged);
     widget.coreManager.coreGeneration.removeListener(_onCoreGenerationChanged);
     windowManager.removeListener(this);
+    _trafficConnectGen++;
     _trafficSub?.cancel();
     _trafficChannel?.sink.close();
+    _trafficNotifier.dispose();
     super.dispose();
   }
 
@@ -845,12 +953,6 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
     required bool showSparkline,
   }) {
     final modeLabel = getModeLabel(_proxyMode);
-    final up =
-        _trafficData?.upload != null ? '${_trafficData!.upload}/s' : '0 B/s';
-    final down = _trafficData?.download != null
-        ? '${_trafficData!.download}/s'
-        : '0 B/s';
-    final total = _trafficData?.total ?? '0 B';
 
     return Container(
       key: const Key('sidebar-telemetry'),
@@ -930,8 +1032,7 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
                     LuxStatusPulseDot(
                       key: const Key('sidebar-status-dot'),
                       active: isStarted,
-                      animate:
-                          visualTier.enableStatusPulse && !_isWindowHidden,
+                      animate: false,
                       showGlow: visualTier.enableGlowShadows,
                       activeColor: tokens.emerald,
                       inactiveColor: tokens.textMuted,
@@ -970,70 +1071,101 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
             ),
           ),
           const SizedBox(height: 6),
-          Tooltip(
-            message: _trafficData?.uploadMsg ?? tr().bottomBarTip,
-            child: Row(
-              children: [
-                LuxIcon(LuxGlyph.arrowUp, size: 11, color: tokens.textMuted),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    up,
-                    style: luxMonoStyle(
-                      fontSize: 10.5,
-                      color: tokens.textSecondary,
+          ValueListenableBuilder<_TrafficSnapshot>(
+            valueListenable: _trafficNotifier,
+            builder: (context, snapshot, _) {
+              final trafficData = snapshot.data;
+              final up = trafficData?.upload != null
+                  ? '${trafficData!.upload}/s'
+                  : '0 B/s';
+              final down = trafficData?.download != null
+                  ? '${trafficData!.download}/s'
+                  : '0 B/s';
+              final total = trafficData?.total ?? '0 B';
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message: trafficData?.uploadMsg ?? tr().bottomBarTip,
+                    child: Row(
+                      children: [
+                        LuxIcon(
+                          LuxGlyph.arrowUp,
+                          size: 11,
+                          color: tokens.textMuted,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            up,
+                            style: luxMonoStyle(
+                              fontSize: 10.5,
+                              color: tokens.textSecondary,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 3),
-          Tooltip(
-            message: _trafficData?.downloadMsg ?? tr().bottomBarTip,
-            child: Row(
-              children: [
-                LuxIcon(LuxGlyph.arrowDown, size: 11, color: tokens.textMuted),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    down,
-                    style: luxMonoStyle(
-                      fontSize: 10.5,
-                      color: tokens.textSecondary,
+                  const SizedBox(height: 3),
+                  Tooltip(
+                    message: trafficData?.downloadMsg ?? tr().bottomBarTip,
+                    child: Row(
+                      children: [
+                        LuxIcon(
+                          LuxGlyph.arrowDown,
+                          size: 11,
+                          color: tokens.textMuted,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            down,
+                            style: luxMonoStyle(
+                              fontSize: 10.5,
+                              color: tokens.textSecondary,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-              ],
-            ),
-          ),
-          if (showSparkline) ...[
-            const SizedBox(height: 5),
-            LuxTrafficSparkline(
-              key: const Key('sidebar-traffic-sparkline'),
-              downSamples: List<double>.of(_downHistory),
-              upSamples: List<double>.of(_upHistory),
-              showGradient: visualTier.enableSparklineGradient,
-              height: 18,
-            ),
-            const SizedBox(height: 4),
-          ] else ...[
-            const SizedBox(height: 5),
-            Container(height: 0.75, color: tokens.hairline),
-            const SizedBox(height: 4),
-          ],
-          Tooltip(
-            message: _trafficData?.totalMsg ?? tr().bottomBarTip,
-            child: Text(
-              total,
-              style: luxMonoStyle(fontSize: 10, color: tokens.textMuted),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+                  if (showSparkline) ...[
+                    const SizedBox(height: 5),
+                    LuxTrafficSparkline(
+                      key: const Key('sidebar-traffic-sparkline'),
+                      downSamples: snapshot.downSamples,
+                      upSamples: snapshot.upSamples,
+                      showGradient: visualTier.enableSparklineGradient,
+                      height: 18,
+                    ),
+                    const SizedBox(height: 4),
+                  ] else ...[
+                    const SizedBox(height: 5),
+                    Container(height: 0.75, color: tokens.hairline),
+                    const SizedBox(height: 4),
+                  ],
+                  Tooltip(
+                    message: trafficData?.totalMsg ?? tr().bottomBarTip,
+                    child: Text(
+                      total,
+                      style: luxMonoStyle(
+                        fontSize: 10,
+                        color: tokens.textMuted,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),

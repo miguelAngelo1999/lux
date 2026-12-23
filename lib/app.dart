@@ -48,9 +48,15 @@ class _App extends State<App> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WindowSurfaceBridge.setWindowVisible(!widget.isLaunchFromStartUp);
     WindowSurfaceBridge.syncAppearance(widget.theme);
     WindowSurfaceBridge.listenTierChanges(appState.updateSurfaceTier);
     WindowSurfaceBridge.queryTier().then(appState.updateSurfaceTier);
+    WindowSurfaceBridge.queryWindowVisible().then((visible) {
+      if (visible != null) {
+        WindowSurfaceBridge.setWindowVisible(visible);
+      }
+    });
     probeHardwareVisualProfile().then((profile) {
       if (mounted) {
         appState.updateHardwareProfile(profile);
