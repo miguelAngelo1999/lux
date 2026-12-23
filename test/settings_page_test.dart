@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lux/core/core_config.dart';
 import 'package:lux/core/core_manager.dart';
+import 'package:lux/core/policy_config.dart';
 import 'package:lux/model/app.dart';
 import 'package:lux/pages/settings_page.dart';
 import 'package:lux/util/t_text.dart';
@@ -23,6 +24,7 @@ class FakeCore extends CoreManager {
     Setting? setting,
     this.interfaces = const ['en0', 'en1'],
     this.failSave = false,
+    this.policyStatus = PolicyStatus.unmanaged,
   })  : setting = setting ?? const Setting(),
         super('127.0.0.1:1', null, 'test-token', _noop);
 
@@ -31,6 +33,7 @@ class FakeCore extends CoreManager {
   Setting setting;
   List<String> interfaces;
   bool failSave;
+  PolicyStatus policyStatus;
 
   final List<Setting> saved = [];
 
@@ -39,6 +42,12 @@ class FakeCore extends CoreManager {
 
   @override
   Future<List<String>> getSettingInterfaces() async => List.of(interfaces);
+
+  @override
+  Future<PolicyStatus> getPolicyStatus() async {
+    appState.updatePolicyStatus(policyStatus);
+    return policyStatus;
+  }
 
   @override
   Future<void> saveSetting(Setting s) async {
@@ -52,14 +61,18 @@ Future<void> pumpSettings(
   WidgetTester tester,
   FakeCore core, {
   Size size = const Size(1100, 800),
+  PolicyStatus policyStatus = PolicyStatus.unmanaged,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
 
+  final appState = AppStateModel(ThemeMode.light, const Locale('en'))
+    ..updatePolicyStatus(policyStatus);
+
   await tester.pumpWidget(
-    ChangeNotifierProvider(
-      create: (_) => AppStateModel(ThemeMode.light, const Locale('en')),
+    ChangeNotifierProvider<AppStateModel>.value(
+      value: appState,
       child: MaterialApp(
         home: Scaffold(body: SettingsPage(coreManager: core)),
       ),
@@ -267,6 +280,151 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(controller.offset, greaterThan(0));
+    });
+  });
+
+  group('Shared / Community PC Policy card & credential-prompt deduplication',
+      () {
+    testWidgets(
+        'unmanaged policy starts collapsed with only the single local picker',
+        (tester) async {
+      await pumpSettings(
+        tester,
+        FakeCore(),
+        size: const Size(1100, 1200),
+      );
+      await tester.tap(find.byKey(const Key('settings-filter-general')));
+      await tester.pumpAndSettle();
+
+      // Card header is present and shows Not configured; body is hidden.
+      expect(find.byKey(const Key('settings-shared-pc-policy-card')),
+          findsOneWidget);
+      expect(find.text('Not configured'), findsOneWidget);
+      expect(find.text('Require fresh credentials'), findsNothing);
+      expect(find.byKey(const Key('settings-apply-machine-policy-button')),
+          findsNothing);
+
+      // Strictly one credential-prompt picker (the local per-user one).
+      expect(find.text('Prompt for credentials on login'), findsOneWidget);
+      expect(find.text('On login & restart'), findsOneWidget);
+      expect(find.text('On every app open'), findsOneWidget);
+    });
+
+    testWidgets(
+        'expanding policy card hides duplicate local picker; collapsing restores it',
+        (tester) async {
+      await pumpSettings(
+        tester,
+        FakeCore(),
+        size: const Size(1100, 1200),
+      );
+      await tester.tap(find.byKey(const Key('settings-filter-general')));
+      await tester.pumpAndSettle();
+
+      final toggle = find.byKey(const Key('settings-shared-pc-policy-toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+
+      // Expanded: policy controls appear, standalone local picker disappears.
+      expect(find.text('Require fresh credentials'), findsOneWidget);
+      expect(find.byKey(const Key('settings-apply-machine-policy-button')),
+          findsOneWidget);
+      expect(find.text('Prompt for credentials on login'), findsNothing);
+      expect(find.text('On login & restart'), findsOneWidget);
+      expect(find.text('On every app open'), findsOneWidget);
+
+      // Collapse again: policy body hides, local picker returns.
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Require fresh credentials'), findsNothing);
+      expect(find.text('Prompt for credentials on login'), findsOneWidget);
+      expect(find.text('On login & restart'), findsOneWidget);
+      expect(find.text('On every app open'), findsOneWidget);
+    });
+
+    testWidgets(
+        'managed policy starts expanded and hides standalone local picker even when collapsed',
+        (tester) async {
+      const managedStatus = PolicyStatus(
+        managed: true,
+        isAdmin: true,
+        isRestricted: false,
+        policy: MachinePolicy(
+          version: 1,
+          promptCredsOnLogin: 'always',
+          restrictStandardUsers: true,
+          clearCredsOnLogoff: true,
+          allowProxySwitching: true,
+          lockQuit: false,
+          defaultMode: 'mixed',
+        ),
+      );
+      await pumpSettings(
+        tester,
+        FakeCore(policyStatus: managedStatus),
+        size: const Size(1100, 1400),
+        policyStatus: managedStatus,
+      );
+      await tester.tap(find.byKey(const Key('settings-filter-general')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Active'), findsOneWidget);
+      expect(find.text('Require fresh credentials'), findsOneWidget);
+      expect(find.byKey(const Key('settings-remove-machine-policy-button')),
+          findsOneWidget);
+      expect(find.text('Prompt for credentials on login'), findsNothing);
+      expect(find.text('On login & restart'), findsOneWidget);
+      expect(find.text('On every app open'), findsOneWidget);
+
+      // Even if admin collapses the card, the local override stays hidden.
+      final toggle = find.byKey(const Key('settings-shared-pc-policy-toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Require fresh credentials'), findsNothing);
+      expect(find.text('Prompt for credentials on login'), findsNothing);
+      expect(find.text('On login & restart'), findsNothing);
+      expect(find.text('On every app open'), findsNothing);
+    });
+
+    testWidgets(
+        'search for shared/policy/credentials never renders duplicate pickers',
+        (tester) async {
+      await pumpSettings(
+        tester,
+        FakeCore(),
+        size: const Size(1100, 1200),
+      );
+
+      // Unmanaged & collapsed: searching "shared" shows strictly 1 picker.
+      await tester.enterText(find.byType(TextField).first, 'shared');
+      await tester.pumpAndSettle();
+      expect(find.text('Prompt for credentials on login'), findsOneWidget);
+      expect(find.byKey(const Key('settings-shared-pc-policy-card')),
+          findsOneWidget);
+      expect(find.text('On login & restart'), findsOneWidget);
+      expect(find.text('On every app open'), findsOneWidget);
+
+      // Expanding card within search results hides local picker (still 1).
+      await tester.tap(find.byKey(const Key('settings-shared-pc-policy-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('Prompt for credentials on login'), findsNothing);
+      expect(find.text('Require fresh credentials'), findsOneWidget);
+      expect(find.text('On login & restart'), findsOneWidget);
+      expect(find.text('On every app open'), findsOneWidget);
+
+      // Searching "credentials" while expanded still finds the policy card.
+      await tester.enterText(find.byType(TextField).first, 'credentials');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('settings-shared-pc-policy-card')),
+          findsOneWidget);
+      expect(find.text('Require fresh credentials'), findsOneWidget);
+      expect(find.text('On login & restart'), findsOneWidget);
+      expect(find.text('On every app open'), findsOneWidget);
     });
   });
 }
