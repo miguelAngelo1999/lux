@@ -1,6 +1,6 @@
 ﻿[Setup]
 AppId={{80DF132E-434A-4DAB-9BC8-48A79C8383B9}
-AppVersion=1.50.176
+AppVersion=1.50.177
 AppName=Lux
 AppPublisher=igoogolx
 AppPublisherURL=https://github.com/leanflutter/flutter_distributor
@@ -9,12 +9,14 @@ AppUpdatesURL=https://github.com/leanflutter/flutter_distributor
 DefaultDirName={autopf}\lux
 DisableProgramGroupPage=yes
 OutputDir=.
-OutputBaseFilename=Lux-1.50.176-Windows-x64-Setup
+OutputBaseFilename=Lux-1.50.177-Windows-x64-Setup
 Compression=lzma2/fast
 SolidCompression=no
 SetupIconFile=assets\app_icon.ico
 WizardStyle=modern
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=dialog commandline
+UsePreviousPrivileges=yes
 MinVersion=6.1sp1
 ArchitecturesAllowed=x64 arm64
 ArchitecturesInstallIn64BitMode=x64 arm64
@@ -304,6 +306,38 @@ begin
   Result := True;
 end;
 
+// Ensures machine-wide policy dir (C:\ProgramData\Lux) and service private
+// secret dir (C:\ProgramData\LuxService\private) exist with strict
+// locale-independent well-known SID ACLs.
+procedure EnsureMachineDirectories();
+var
+  ResultCode: Integer;
+  PolicyDir: string;
+  PrivateDir: string;
+begin
+  if not IsAdminInstallMode() then
+    Exit;
+
+  PolicyDir := 'C:\ProgramData\Lux';
+  PrivateDir := 'C:\ProgramData\LuxService\private';
+
+  ForceDirectories(PolicyDir);
+  ForceDirectories(PrivateDir);
+
+  // Policy & seed config: SYSTEM + Administrators Full, Users Read & Execute
+  Exec(
+    ExpandConstant('{sys}\icacls.exe'),
+    '"' + PolicyDir + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F /grant:r *S-1-5-32-544:(OI)(CI)F /grant:r *S-1-5-32-545:(OI)(CI)RX',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode
+  );
+  // Service private dir: SYSTEM + Administrators ONLY (no S-1-5-32-545 Users)
+  Exec(
+    ExpandConstant('{sys}\icacls.exe'),
+    '"' + PrivateDir + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F /grant:r *S-1-5-32-544:(OI)(CI)F',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode
+  );
+end;
+
 // Installs or updates LuxCoreService in admin-only C:\Program Files\LuxService
 // with locale-independent well-known SID ACLs (*S-1-5-18 SYSTEM, *S-1-5-32-544
 // Administrators, *S-1-5-32-545 Users) and starts it so the very first launch
@@ -313,6 +347,7 @@ var
   ResultCode: Integer;
   SvcDir: string;
   MetaDir: string;
+  PrivateDir: string;
   SrcCore: string;
   SvcBinArgs: string;
 begin
@@ -325,6 +360,7 @@ begin
 
   SvcDir := 'C:\Program Files\LuxService';
   MetaDir := 'C:\ProgramData\LuxService';
+  PrivateDir := MetaDir + '\private';
 
   // Stop any running service and workers before replacing binaries
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop LuxCoreService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -335,6 +371,7 @@ begin
 
   ForceDirectories(SvcDir);
   ForceDirectories(MetaDir);
+  ForceDirectories(PrivateDir);
 
   // Lock directories: SYSTEM + Administrators = Full Control, Users = Read & Execute
   Exec(
@@ -345,6 +382,12 @@ begin
   Exec(
     ExpandConstant('{sys}\icacls.exe'),
     '"' + MetaDir + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F /grant:r *S-1-5-32-544:(OI)(CI)F /grant:r *S-1-5-32-545:(OI)(CI)RX',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode
+  );
+  // Private dir: SYSTEM + Administrators ONLY (never Users)
+  Exec(
+    ExpandConstant('{sys}\icacls.exe'),
+    '"' + PrivateDir + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F /grant:r *S-1-5-32-544:(OI)(CI)F',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode
   );
 
@@ -377,6 +420,66 @@ begin
   Exec(ExpandConstant('{sys}\sc.exe'), 'start LuxCoreService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
+// Removes stale per-user Lux binaries and shortcuts from C:\Users\* when
+// installing machine-wide as Admin so every user runs the single authoritative
+// Program Files copy. Never touches %APPDATA%\com.github.igoogolx\lux user data.
+procedure CleanupStalePerUserInstalls();
+var
+  UsersRoot: string;
+  AppDir: string;
+  FindRec: TFindRec;
+  ProfileName: string;
+  ProfileDir: string;
+  PerUserDir: string;
+  StartMenuDir: string;
+  DesktopLink: string;
+begin
+  if not IsAdminInstallMode() then
+    Exit;
+
+  UsersRoot := ExpandConstant('{sd}\Users');
+  if not DirExists(UsersRoot) then
+    UsersRoot := 'C:\Users';
+  if not DirExists(UsersRoot) then
+    Exit;
+
+  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+
+  if FindFirst(UsersRoot + '\*', FindRec) then
+  begin
+    repeat
+      if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+      begin
+        ProfileName := Uppercase(FindRec.Name);
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+           (ProfileName <> 'PUBLIC') and (ProfileName <> 'DEFAULT') and
+           (ProfileName <> 'DEFAULT USER') and (ProfileName <> 'ALL USERS') then
+        begin
+          ProfileDir := UsersRoot + '\' + FindRec.Name;
+          PerUserDir := ProfileDir + '\AppData\Local\Programs\lux';
+          if DirExists(PerUserDir) and
+             (CompareText(RemoveBackslashUnlessRoot(PerUserDir), AppDir) <> 0) then
+          begin
+            UnlockAllLuxBinaries(PerUserDir);
+            DelTree(PerUserDir, True, True, True);
+          end;
+
+          StartMenuDir := ProfileDir + '\AppData\Roaming\Microsoft\Windows\Start Menu\Programs';
+          if FileExists(StartMenuDir + '\Lux.lnk') then
+            DeleteFile(StartMenuDir + '\Lux.lnk');
+          if DirExists(StartMenuDir + '\Lux') then
+            DelTree(StartMenuDir + '\Lux', True, True, True);
+
+          DesktopLink := ProfileDir + '\Desktop\Lux.lnk';
+          if FileExists(DesktopLink) then
+            DeleteFile(DesktopLink);
+        end;
+      end;
+    until not FindNext(FindRec);
+    FindClose(FindRec);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
@@ -401,11 +504,24 @@ begin
 
     if IsLegacyWindows() then
     begin
-      // Windows 7 / 8 / 8.1: register clean per-user startup for the native
+      // Windows 7 / 8 / 8.1: register clean startup for the native
       // Win32 tray app (lux_win7.exe) and launch it directly — no Flutter Win10
       // DLLs, no Session-0 service/Wintun requirement.
       Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxApp /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      if not IsSystemContext() then
+      if IsAdminInstallMode() then
+      begin
+        EnsureMachineDirectories();
+        CleanupStalePerUserInstalls();
+        RegWriteStringValue(
+          HKLM,
+          'Software\Microsoft\Windows\CurrentVersion\Run',
+          'Lux',
+          '"' + ExpandConstant('{app}') + '\lux_win7.exe" --autostart'
+        );
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'lux');
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lux');
+      end
+      else if not IsSystemContext() then
       begin
         RegWriteStringValue(
           HKCU,
@@ -413,15 +529,37 @@ begin
           'Lux',
           '"' + ExpandConstant('{app}') + '\lux_win7.exe" --startup'
         );
-        Exec(ExpandConstant('{app}') + '\lux_win7.exe', '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode);
       end;
+      if not IsSystemContext() then
+        Exec(ExpandConstant('{app}') + '\lux_win7.exe', '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode);
       Exit;
     end;
 
-    // Windows 10 / 11: Delete and recreate the LuxApp task ONLY if running in real user context (not SYSTEM).
-    // If running as SYSTEM, creating a task pointing to systemprofile launches into Session 0
-    // which breaks Flutter ANGLE/DirectX and crashes ucrtbase.dll.
-    if not IsSystemContext() then
+    // Windows 10 / 11:
+    // - All-Users (IsAdminInstallMode): write HKLM\...\Run "Lux" so EVERY
+    //   standard user logging into Windows auto-launches Lux (not just the
+    //   installing admin account), and remove any per-user LuxApp/HKCU entry
+    //   to avoid double-launch.
+    // - Per-user (not IsAdminInstallMode): keep the existing LuxApp scheduled
+    //   task path in real user context (never SYSTEM/Session 0).
+    if IsAdminInstallMode() then
+    begin
+      EnsureMachineDirectories();
+      CleanupStalePerUserInstalls();
+      Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxApp /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      RegWriteStringValue(
+        HKLM,
+        'Software\Microsoft\Windows\CurrentVersion\Run',
+        'Lux',
+        '"' + ExpandConstant('{app}') + '\lux.exe" --autostart'
+      );
+      if not IsSystemContext() then
+      begin
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'lux');
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lux');
+      end;
+    end
+    else if not IsSystemContext() then
     begin
       Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn LuxApp /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       WriteLuxTaskXml();
@@ -454,15 +592,21 @@ begin
     // launch after install requires zero UAC prompts.
     InstallOrUpdateLuxCoreService();
 
-    // Relaunch Lux in the interactive user session via the LuxApp scheduled task.
-    // Trigger the task as long as not running in SYSTEM context (which would launch into Session 0),
-    // ensuring both interactive and silent updates (including updates from legacy versions
-    // that lack relaunch in their .bat) auto-start Lux cleanly.
+    // Relaunch Lux in the interactive user session as long as not running in
+    // SYSTEM context (which would launch into Session 0).
     if not IsSystemContext() then
     begin
-      Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn LuxApp', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      Sleep(500);
-      Exec(ExpandConstant('{sys}\schtasks.exe'), '/run /tn LuxApp', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      if IsAdminInstallMode() then
+      begin
+        if not ExecAsOriginalUser(ExpandConstant('{app}') + '\lux.exe', '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+          Exec(ExpandConstant('{app}') + '\lux.exe', '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode);
+      end
+      else
+      begin
+        Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn LuxApp', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        Sleep(500);
+        Exec(ExpandConstant('{sys}\schtasks.exe'), '/run /tn LuxApp', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      end;
     end;
   end;
 end;
@@ -475,8 +619,9 @@ begin
   begin
     KillLux(False);
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lux');
-    if IsAdmin() then
+    if IsAdmin() or IsAdminInstallMode() then
     begin
+      RegDeleteValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lux');
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop LuxCoreService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Sleep(500);
       Exec(ExpandConstant('{sys}\sc.exe'), 'delete LuxCoreService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
