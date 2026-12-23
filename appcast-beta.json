@@ -1,17 +1,17 @@
 {
-  "version": "1.50.178",
+  "version": "1.50.179",
   "channel": "beta",
-  "notes": "fix(release): always prompt All-Users mode over old per-user installs, fix beta download page label & lux-app CI target",
+  "notes": "feat(auth): fix startup flag mismatch, track OS login session, and add promptAdmins option",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "052033851a668f74253d10ec45e8a58dff4a562284542df52c374f04e66edaac",
-    "size": 46933893,
-    "version": "1.50.178"
+    "sha256": "5b91b20466eabf67a80fcb45a2b6756f7817a1415625c271f40c9c07f4ec97da",
+    "size": 46948198,
+    "version": "1.50.179"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "778ca144199a880228fe310140e41297384ec3f12b768696a20a5b4286a4233c",
-    "size": 26418166,
-    "version": "1.50.178"
+    "sha256": "148c1f6da56703e46edd13a0b1e426c1c562ba597edf308949aa9078b5d68b3f",
+    "size": 26430085,
+    "version": "1.50.179"
   }
 }
