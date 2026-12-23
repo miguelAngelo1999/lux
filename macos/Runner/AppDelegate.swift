@@ -36,7 +36,8 @@ class AppDelegate: FlutterAppDelegate {
       // Another live Lux instance holds the kernel lock.
       // If we are a background LaunchAgent auto-start, exit immediately before
       // starting Flutter or lux_core so we never run two instances.
-      if CommandLine.arguments.contains("launch_from_startup") {
+      let startupArgs: Set<String> = ["launch_from_startup", "--autostart", "--startup"]
+      if CommandLine.arguments.contains(where: { startupArgs.contains($0) }) {
         Darwin.close(fd)
         Darwin.exit(0)
       }

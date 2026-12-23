@@ -157,6 +157,7 @@ void main() {
       expect(encoded, {
         'version': 1,
         'promptCredsOnLogin': 'login',
+        'promptAdmins': true,
         'restrictStandardUsers': true,
         'clearCredsOnLogoff': true,
         'allowProxySwitching': true,
@@ -165,9 +166,10 @@ void main() {
       });
       expect(MachinePolicy.fromJson(encoded), equals(policy));
 
-      // Omitting allowProxySwitching defaults to true.
+      // Omitting allowProxySwitching and promptAdmins defaults both to true.
       final minimal = MachinePolicy.fromJson(const {'version': 1});
       expect(minimal.allowProxySwitching, isTrue);
+      expect(minimal.promptAdmins, isTrue);
       expect(minimal.restrictStandardUsers, isFalse);
       expect(minimal.clearCredsOnLogoff, isFalse);
       expect(minimal.lockQuit, isFalse);
@@ -175,10 +177,15 @@ void main() {
       expect(minimal.defaultMode, '');
 
       // Explicit false is preserved.
-      final locked =
-          MachinePolicy.fromJson(const {'allowProxySwitching': false, 'lockQuit': true});
+      final locked = MachinePolicy.fromJson(const {
+        'promptAdmins': false,
+        'allowProxySwitching': false,
+        'lockQuit': true,
+      });
+      expect(locked.promptAdmins, isFalse);
       expect(locked.allowProxySwitching, isFalse);
       expect(locked.lockQuit, isTrue);
+      expect(MachinePolicy.fromJson(locked.toJson()), equals(locked));
     });
 
     test('PolicyStatus round-trips and unmanaged default is non-restrictive', () {
@@ -190,9 +197,11 @@ void main() {
         'isAdmin': false,
         'isRestricted': true,
         'seedPresent': true,
+        'osSessionId': 'sess-abc-123',
         'policy': {
           'version': 1,
           'promptCredsOnLogin': 'always',
+          'promptAdmins': false,
           'restrictStandardUsers': true,
           'clearCredsOnLogoff': true,
           'allowProxySwitching': false,
@@ -204,7 +213,9 @@ void main() {
       expect(status.isAdmin, isFalse);
       expect(status.isRestricted, isTrue);
       expect(status.seedPresent, isTrue);
+      expect(status.osSessionId, 'sess-abc-123');
       expect(status.policy.promptCredsOnLogin, 'always');
+      expect(status.policy.promptAdmins, isFalse);
       expect(status.policy.allowProxySwitching, isFalse);
       expect(status.policy.lockQuit, isTrue);
       expect(status.policy.defaultMode, 'system');
@@ -470,6 +481,141 @@ void main() {
         'always',
       );
     });
+
+    test('respects promptAdmins for administrator accounts', () {
+      const policySkipAdmins = MachinePolicy(
+        promptCredsOnLogin: 'login',
+        promptAdmins: false,
+      );
+      const policyPromptAdmins = MachinePolicy(
+        promptCredsOnLogin: 'login',
+        promptAdmins: true,
+      );
+
+      // Standard user is always governed by machine policy.
+      expect(
+        effectivePromptCredsOnLoginMode(
+          localPrefsMode: 'off',
+          machinePolicy: policySkipAdmins,
+          isAdmin: false,
+        ),
+        'login',
+      );
+      // Admin bypasses machine policy when promptAdmins is false.
+      expect(
+        effectivePromptCredsOnLoginMode(
+          localPrefsMode: 'off',
+          machinePolicy: policySkipAdmins,
+          isAdmin: true,
+        ),
+        'off',
+      );
+      // Admin follows local prefs when promptAdmins is false.
+      expect(
+        effectivePromptCredsOnLoginMode(
+          localPrefsMode: 'always',
+          machinePolicy: policySkipAdmins,
+          isAdmin: true,
+        ),
+        'always',
+      );
+      // Admin is governed by machine policy when promptAdmins is true.
+      expect(
+        effectivePromptCredsOnLoginMode(
+          localPrefsMode: 'off',
+          machinePolicy: policyPromptAdmins,
+          isAdmin: true,
+        ),
+        'login',
+      );
+    });
+  });
+
+  group('shouldClearCredsForPolicy', () {
+    const clearPolicySkipAdmins = MachinePolicy(
+      promptCredsOnLogin: 'login',
+      promptAdmins: false,
+      clearCredsOnLogoff: true,
+    );
+    const clearPolicyPromptAdmins = MachinePolicy(
+      promptCredsOnLogin: 'login',
+      promptAdmins: true,
+      clearCredsOnLogoff: true,
+    );
+
+    test('clears for standard users on logoff and exit when policy enables it',
+        () {
+      expect(
+        shouldClearCredsForPolicy(
+          machinePolicy: clearPolicySkipAdmins,
+          effectiveMode: 'login',
+          isAdmin: false,
+          isLogoffOrUserSwitch: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldClearCredsForPolicy(
+          machinePolicy: clearPolicySkipAdmins,
+          effectiveMode: 'login',
+          isAdmin: false,
+          isLogoffOrUserSwitch: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('skips policy clear for admins when promptAdmins is false', () {
+      expect(
+        shouldClearCredsForPolicy(
+          machinePolicy: clearPolicySkipAdmins,
+          effectiveMode: 'off',
+          isAdmin: true,
+          isLogoffOrUserSwitch: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldClearCredsForPolicy(
+          machinePolicy: clearPolicySkipAdmins,
+          effectiveMode: 'off',
+          isAdmin: true,
+          isLogoffOrUserSwitch: false,
+        ),
+        isFalse,
+      );
+      // Local 'always' still clears on exit for admins.
+      expect(
+        shouldClearCredsForPolicy(
+          machinePolicy: clearPolicySkipAdmins,
+          effectiveMode: 'always',
+          isAdmin: true,
+          isLogoffOrUserSwitch: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('clears for admins when promptAdmins is true', () {
+      expect(
+        shouldClearCredsForPolicy(
+          machinePolicy: clearPolicyPromptAdmins,
+          effectiveMode: 'login',
+          isAdmin: true,
+          isLogoffOrUserSwitch: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldClearCredsForPolicy(
+          machinePolicy: clearPolicyPromptAdmins,
+          effectiveMode: 'login',
+          isAdmin: true,
+          isLogoffOrUserSwitch: false,
+        ),
+        isTrue,
+      );
+    });
   });
 
   group('OS admin check & elevation scripts', () {
@@ -503,14 +649,15 @@ void main() {
       expect(content.contains('lux_updater.sh'), isFalse);
     });
 
-    test('macOS LaunchAgent plist targets Aqua session with --autostart', () {
+    test('macOS LaunchAgent plist targets Aqua session with launch_from_startup',
+        () {
       final plist = buildMacOsLaunchAgentPlist();
       expect(plist.contains('<string>com.github.igoogolx.lux.login</string>'),
           isTrue);
       expect(plist.contains('<string>/Applications/Lux.app/Contents/MacOS/Lux</string>'),
           isTrue);
       expect(plist.contains('<string>Aqua</string>'), isTrue);
-      expect(plist.contains('<string>--autostart</string>'), isTrue);
+      expect(plist.contains('<string>launch_from_startup</string>'), isTrue);
       expect(plist.contains('<true/>'), isTrue);
     });
 
@@ -534,7 +681,7 @@ void main() {
       expect(policyScript.contains('*S-1-5-32-545:(OI)(CI)RX'), isTrue);
       expect(exitCheck.allMatches(policyScript).length, 1);
       expect(policyScript.contains(r'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'), isTrue);
-      expect(policyScript.contains('--autostart'), isTrue);
+      expect(policyScript.contains('launch_from_startup'), isTrue);
 
       final rmScript = buildWindowsPolicyRemoveInnerScript();
       expect(rmScript.contains('policy.json'), isTrue);
@@ -829,7 +976,7 @@ void main() {
       expect(iss.contains(r'C:\ProgramData\LuxService\private'), isTrue);
       expect(iss.contains('IsAdminInstallMode()'), isTrue);
       expect(iss.contains('HKLM'), isTrue);
-      expect(iss.contains('--autostart'), isTrue);
+      expect(iss.contains(r'\lux.exe" launch_from_startup'), isTrue);
       expect(iss.contains(r"RegDeleteValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lux');"),
           isTrue);
 

@@ -328,11 +328,20 @@ void main() {
 
       // Expanded: policy controls appear, standalone local picker disappears.
       expect(find.text('Require fresh credentials'), findsOneWidget);
+      expect(find.text('Also prompt administrator accounts'), findsOneWidget);
       expect(find.byKey(const Key('settings-apply-machine-policy-button')),
           findsOneWidget);
       expect(find.text('Prompt for credentials on login'), findsNothing);
       expect(find.text('On login & restart'), findsOneWidget);
       expect(find.text('On every app open'), findsOneWidget);
+
+      // Switching Require fresh credentials to Off hides the admin toggle.
+      await tester.tap(find.text('Off'));
+      await tester.pumpAndSettle();
+      expect(find.text('Also prompt administrator accounts'), findsNothing);
+      await tester.tap(find.text('On login & restart'));
+      await tester.pumpAndSettle();
+      expect(find.text('Also prompt administrator accounts'), findsOneWidget);
 
       // Collapse again: policy body hides, local picker returns.
       await tester.ensureVisible(toggle);

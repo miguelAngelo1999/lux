@@ -327,25 +327,49 @@ Future<void> writePromptCredsOnLoginMode(String mode) async {
   await _writePrefs(prefs);
 }
 
+/// Reads the OS login session ID for which credentials were last saved.
+Future<String> readLastPromptedOsSessionId() async {
+  final prefs = await _readPrefs();
+  final v = prefs['lastPromptedOsSessionId'];
+  return v is String ? v : '';
+}
+
+Future<void> writeLastPromptedOsSessionId(String sessionId) async {
+  final prefs = await _readPrefs();
+  if (sessionId.isEmpty) {
+    prefs.remove('lastPromptedOsSessionId');
+  } else {
+    prefs['lastPromptedOsSessionId'] = sessionId;
+  }
+  await _writePrefs(prefs);
+}
+
 /// Pure decision helper: whether to clear credentials and prompt on this launch.
 /// - When [isPostUpdateRelaunch] is true -> never prompt, so an in-app update
 ///   that relaunches the app mid-session never logs the active user out.
 /// - `'always'` -> always prompt.
-/// - `'login'`  -> prompt when launched by the OS at login/restart, OR when
-///   Launch at Login is off (so a user who manually opens Lux every time is
-///   never silently skipped — without the login item, every open is a login).
+/// - `'login'`  -> when [currentOsSessionId] is non-empty, prompt when
+///   launched by the OS at login/restart OR when the OS session differs from
+///   [lastPromptedOsSessionId]. Otherwise fall back to
+///   `isLaunchFromStartUp || !autoLaunchEnabled`.
 /// - `'off'` (or unknown) -> never prompt.
 bool shouldPromptCredsOnLaunch({
   required String mode,
   required bool isLaunchFromStartUp,
   bool autoLaunchEnabled = true,
   bool isPostUpdateRelaunch = false,
+  String? currentOsSessionId,
+  String? lastPromptedOsSessionId,
 }) {
   if (isPostUpdateRelaunch) return false;
   switch (normalizePromptCredsOnLoginMode(mode)) {
     case 'always':
       return true;
     case 'login':
+      if (currentOsSessionId != null && currentOsSessionId.isNotEmpty) {
+        return isLaunchFromStartUp ||
+            currentOsSessionId != lastPromptedOsSessionId;
+      }
       return isLaunchFromStartUp || !autoLaunchEnabled;
     default:
       return false;

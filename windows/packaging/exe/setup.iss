@@ -585,7 +585,7 @@ begin
         HKLM,
         'Software\Microsoft\Windows\CurrentVersion\Run',
         'Lux',
-        '"' + ExpandConstant('{app}') + '\lux.exe" --autostart'
+        '"' + ExpandConstant('{app}') + '\lux.exe" launch_from_startup'
       );
       if not IsSystemContext() then
       begin

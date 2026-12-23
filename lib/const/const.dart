@@ -56,6 +56,15 @@ const darkBackgroundColor = 0xff292929;
 
 const launchFromStartupArg = 'launch_from_startup';
 
+const launchFromStartupArgs = <String>{
+  launchFromStartupArg,
+  '--autostart',
+  '--startup',
+};
+
+bool hasLaunchFromStartupArg(Iterable<String> args) =>
+    args.any(launchFromStartupArgs.contains);
+
 const localServersGroupKey = 'local_servers';
 
 const latestReleaseUrl = 'https://github.com/igoogolx/lux/releases/latest';

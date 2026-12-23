@@ -46,6 +46,22 @@ void main() {
     test('an unknown language code falls back rather than throwing', () {
       expect(TranslationCache.translate('Settings', 'xx'), 'Settings');
     });
+
+    test('promptAdmins toggle strings exist across all locales', () {
+      const key = 'Also prompt administrator accounts';
+      expect(
+        TranslationCache.translate(key, 'pt'),
+        'Também solicitar credenciais para administradores',
+      );
+      for (final loc in const ['pt', 'es', 'it', 'fil', 'zh']) {
+        expect(TranslationCache.translate(key, loc), isNot(equals(key)),
+            reason: 'Missing "$key" in $loc');
+        const sub =
+            'Require admins to enter fresh credentials on login or app open too';
+        expect(TranslationCache.translate(sub, loc), isNot(equals(sub)),
+            reason: 'Missing "$sub" in $loc');
+      }
+    });
   });
 
   group('SettingRow search', () {

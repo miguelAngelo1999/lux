@@ -766,9 +766,11 @@ class _HomeState extends State<Home>
     try {
       final localMode = await readPromptCredsOnLoginMode();
       final machinePolicy = await readLocalMachinePolicy();
+      final isAdmin = await isCurrentUserOsAdmin();
       final mode = effectivePromptCredsOnLoginMode(
         localPrefsMode: localMode,
         machinePolicy: machinePolicy,
+        isAdmin: isAdmin,
       );
       final autoLaunch = await readAutoLaunch();
       willPromptCredsOnLaunch = shouldPromptCredsOnLaunch(
@@ -777,6 +779,13 @@ class _HomeState extends State<Home>
         autoLaunchEnabled: autoLaunch,
         isPostUpdateRelaunch: isPostUpdateRelaunch,
       );
+      // Pre-core starts before GET /policy returns osSessionId, so omit
+      // `-auto_start` whenever mode is 'login' or 'always' to avoid racing
+      // ahead with old credentials. If _runStartupConnectFlow determines it is
+      // a same-session reopen, it falls through to initClient / setAutoConnect.
+      if (!isPostUpdateRelaunch && (mode == 'login' || mode == 'always')) {
+        willPromptCredsOnLaunch = true;
+      }
     } catch (e) {
       appLog('LOGIN-CREDS', 'failed to compute willPrompt, assuming off: $e');
     }
@@ -1314,9 +1323,11 @@ class _HomeState extends State<Home>
         final mode = effectivePromptCredsOnLoginMode(
           localPrefsMode: localMode,
           machinePolicy: policyStatus.managed ? policyStatus.policy : null,
+          isAdmin: policyStatus.isAdmin,
         );
         final autoLaunch = await readAutoLaunch();
         final isPostUpdateRelaunch = await _consumePostUpdateRelaunchOnce();
+        final lastSessionId = await readLastPromptedOsSessionId();
         // Upgrade migration: a user who enabled promptCredsOnLogin on an early
         // beta (v1.50.172/173) set it in lux_prefs.json before the core
         // `Setting.promptCredsOnLogin` field existed in config.json. Best-effort
@@ -1341,8 +1352,13 @@ class _HomeState extends State<Home>
               isLaunchFromStartUp: widget.isLaunchFromStartUp,
               autoLaunchEnabled: autoLaunch,
               isPostUpdateRelaunch: isPostUpdateRelaunch,
+              currentOsSessionId: policyStatus.osSessionId,
+              lastPromptedOsSessionId: lastSessionId,
             )) {
-          final opened = await _promptForFreshCredentialsOnLaunch(mgr);
+          final opened = await _promptForFreshCredentialsOnLaunch(
+            mgr,
+            osSessionId: policyStatus.osSessionId,
+          );
           if (opened) {
             // A prompt was opened — skip auto-connect this launch and wait for
             // the user to sign in. We still run setAutoLaunch so the OS login
@@ -1351,8 +1367,11 @@ class _HomeState extends State<Home>
             return;
           }
           // No proxy qualified for prompting (e.g. only direct/shadowsocks or
-          // no-auth proxies). Fall through to the normal initClient /
-          // auto-connect path instead of leaving Lux idle.
+          // no-auth proxies). Mark this OS session as handled and fall through
+          // to the normal initClient / auto-connect path instead of leaving Lux idle.
+          if (policyStatus.osSessionId.isNotEmpty) {
+            await writeLastPromptedOsSessionId(policyStatus.osSessionId);
+          }
         }
       } catch (e) {
         // Never let the shared-computer flow block normal startup: fall through
@@ -1394,7 +1413,10 @@ class _HomeState extends State<Home>
   /// Returns true when a credential prompt was opened (so the caller must skip
   /// auto-connect), false when no proxy qualified for prompting (so the caller
   /// falls through to the normal initClient / auto-connect path).
-  Future<bool> _promptForFreshCredentialsOnLaunch(CoreManager mgr) async {
+  Future<bool> _promptForFreshCredentialsOnLaunch(
+    CoreManager mgr, {
+    String osSessionId = '',
+  }) async {
     // Reconnect after sign-in only if auto-connect is on, matching the normal
     // launch behaviour. Resolved up front so the injectable helper's openPrompt
     // callback can pass it to the credential dialog.
@@ -1432,11 +1454,14 @@ class _HomeState extends State<Home>
           await windowManager.show();
           await windowManager.focus();
         } catch (_) {}
-        await _handleCredentialExpired(
+        final saved = await _handleCredentialExpired(
           promptIds,
           startAfterSave: startAfterSave,
           clearUsernameForReauth: true,
         );
+        if (saved && osSessionId.isNotEmpty) {
+          await writeLastPromptedOsSessionId(osSessionId);
+        }
       },
       log: (m) => appLog('LOGIN-CREDS', m),
     );
@@ -1447,18 +1472,19 @@ class _HomeState extends State<Home>
   /// exhausted (the Go side already tried switching to each one), bring the
   /// window to front and open the proxy edit dialog focused on the password
   /// field so the user can retype it. A grace timer disconnects if ignored.
-  Future<void> _handleCredentialExpired(
+  Future<bool> _handleCredentialExpired(
     List<String> proxyIds, {
     bool startAfterSave = false,
     bool clearUsernameForReauth = false,
   }) async {
-    if (proxyIds.isEmpty) return;
-    if (_credentialDialogOpen) return;
+    if (proxyIds.isEmpty) return false;
+    if (_credentialDialogOpen) return false;
     _credentialDialogOpen = true;
+    var saved = false;
     try {
       await windowManager.show();
       await windowManager.focus();
-      if (!mounted || coreManager == null) return;
+      if (!mounted || coreManager == null) return false;
 
       final proxyId = proxyIds.first;
 
@@ -1474,7 +1500,7 @@ class _HomeState extends State<Home>
 
       try {
         final detail = await coreManager!.getProxyDetail(proxyId);
-        if (!mounted) return;
+        if (!mounted) return false;
         final isRestricted =
             Provider.of<AppStateModel>(context, listen: false)
                 .isRestrictedStandardUser;
@@ -1527,6 +1553,7 @@ class _HomeState extends State<Home>
             },
             onSaved: () {
               answered = true;
+              saved = true;
               // Credentials saved: drop this proxy from the persisted pending
               // set so a later launch does not needlessly re-prompt for it.
               unawaited(removePromptCredsPendingId(proxyId));
@@ -1554,6 +1581,7 @@ class _HomeState extends State<Home>
         answered = true;
         graceTimer.cancel();
       }
+      return saved;
     } finally {
       _credentialDialogOpen = false;
     }
@@ -2051,10 +2079,14 @@ class _HomeState extends State<Home>
       final effectiveMode = effectivePromptCredsOnLoginMode(
         localPrefsMode: localMode,
         machinePolicy: policy,
+        isAdmin: appState.policyStatus.isAdmin,
       );
-      final shouldClear = isLogoffOrUserSwitch
-          ? (policy?.clearCredsOnLogoff ?? false) || effectiveMode != 'off'
-          : (policy?.clearCredsOnLogoff ?? false) || effectiveMode == 'always';
+      final shouldClear = shouldClearCredsForPolicy(
+        machinePolicy: policy,
+        effectiveMode: effectiveMode,
+        isAdmin: appState.policyStatus.isAdmin,
+        isLogoffOrUserSwitch: isLogoffOrUserSwitch,
+      );
       if (shouldClear) {
         await mgr.clearHttpSocksCredentials(
           clearUsername: effectiveMode != 'off',

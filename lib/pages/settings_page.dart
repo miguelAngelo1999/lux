@@ -96,6 +96,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   bool _policyCardExpanded = false;
   bool _policyCardToggledByUser = false;
   String _policyPromptCreds = 'login';
+  bool _policyPromptAdmins = true;
   bool _policyRestrictStandardUsers = true;
   bool _policyClearCredsOnLogoff = true;
   bool _policyAllowProxySwitching = true;
@@ -148,8 +149,11 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
         _categories.any((c) => c.id == widget.initialCategory)) {
       _selectedCategory = widget.initialCategory!;
     }
-    _policyCardExpanded =
-        Provider.of<AppStateModel>(context, listen: false).isPolicyManaged;
+    final initialAppState = Provider.of<AppStateModel>(context, listen: false);
+    _policyCardExpanded = initialAppState.isPolicyManaged;
+    if (initialAppState.isPolicyManaged) {
+      _policyPromptAdmins = initialAppState.policyStatus.policy.promptAdmins;
+    }
     windowManager.addListener(this);
     _load();
     _searchCtrl.addListener(
@@ -267,6 +271,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
           _policyPromptCreds = p.promptCredsOnLogin.isNotEmpty
               ? p.promptCredsOnLogin
               : 'off';
+          _policyPromptAdmins = p.promptAdmins;
           _policyRestrictStandardUsers = p.restrictStandardUsers;
           _policyClearCredsOnLogoff = p.clearCredsOnLogoff;
           _policyAllowProxySwitching = p.allowProxySwitching;
@@ -1642,6 +1647,7 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
       final policy = MachinePolicy(
         version: 1,
         promptCredsOnLogin: _policyPromptCreds,
+        promptAdmins: _policyPromptAdmins,
         restrictStandardUsers: _policyRestrictStandardUsers,
         clearCredsOnLogoff: _policyClearCredsOnLogoff,
         allowProxySwitching: _policyAllowProxySwitching,
@@ -1814,6 +1820,17 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                         onChanged: (v) =>
                             setState(() => _policyPromptCreds = v),
                       ),
+                      if (_policyPromptCreds != 'off')
+                        switchTile(
+                          title: 'Also prompt administrator accounts',
+                          subtitle:
+                              'Require admins to enter fresh credentials on login or app open too',
+                          value: _policyPromptAdmins,
+                          onChanged: _policyBusy
+                              ? null
+                              : (v) =>
+                                  setState(() => _policyPromptAdmins = v),
+                        ),
                       switchTile(
                         title:
                             'Restrict standard users (username & password only)',

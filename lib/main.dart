@@ -86,7 +86,7 @@ void main(List<String> args) async {
   // Computed once here so it can be threaded into Home for the shared-computer
   // "prompt for credentials on login" feature as well as the show-window gate.
   final isLaunchFromStartUp = (Platform.isWindows || Platform.isMacOS) &&
-      effectiveArgs.contains(launchFromStartupArg);
+      hasLaunchFromStartupArg(effectiveArgs);
   if (isLaunchFromStartUp) {
     WindowSurfaceBridge.setWindowVisible(false);
   }

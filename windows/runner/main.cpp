@@ -166,7 +166,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (already_running) {
     const bool is_startup =
         command_line != nullptr &&
-        wcsstr(command_line, L"launch_from_startup") != nullptr;
+        (wcsstr(command_line, L"launch_from_startup") != nullptr ||
+         wcsstr(command_line, L"--autostart") != nullptr ||
+         wcsstr(command_line, L"--startup") != nullptr);
     if (!is_startup) {
       FocusExistingLuxWindow(kShowWindowMsg);
     }

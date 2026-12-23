@@ -46,7 +46,7 @@ String buildMacOsLaunchAgentPlist({
   <key>ProgramArguments</key>
   <array>
     <string>$executablePath</string>
-    <string>--autostart</string>
+    <string>launch_from_startup</string>
   </array>
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
@@ -71,7 +71,7 @@ String buildWindowsPolicyApplyInnerScript({
   final srcPolicy = _psSingleQuote(stagedPolicyPath);
   final srcSeed = _psSingleQuote(stagedSeedPath);
   final runKey = _psSingleQuote(_windowsRunKeyPath);
-  final runValue = _psSingleQuote('"$executablePath" --autostart');
+  final runValue = _psSingleQuote('"$executablePath" launch_from_startup');
 
   final autostartSnippet = enableAllUsersAutostart
       ? "Set-ItemProperty -Path $runKey -Name 'Lux' -Value $runValue -Type String; "

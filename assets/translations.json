@@ -629,7 +629,9 @@
       "Disable & Remove Machine Policy (Admin)": "Desativar e Remover Política do Computador (Admin)",
       "Shared PC policy saved for all users.": "Política de PC compartilhado salva para todos os usuários.",
       "Machine policy disabled and removed.": "Política do computador desativada e removida.",
-      "Administrator authentication cancelled.": "Autenticação do administrador cancelada."
+      "Administrator authentication cancelled.": "Autenticação do administrador cancelada.",
+      "Also prompt administrator accounts": "Também solicitar credenciais para administradores",
+      "Require admins to enter fresh credentials on login or app open too": "Exige que administradores também informem credenciais novas ao entrar ou abrir o app"
     },
     "es": {
       "(None configured)": "(Ninguno configurado)",
@@ -1160,7 +1162,9 @@
       "Not Now": "Ahora no",
       "Notifications enabled": "Notificaciones activadas",
       "Turn on Allow Notifications for Lux in System Settings": "Activa Permitir notificaciones para Lux en Ajustes del Sistema",
-      "macOS notifications are off — click to enable": "Las notificaciones de macOS están desactivadas — haz clic para activarlas"
+      "macOS notifications are off — click to enable": "Las notificaciones de macOS están desactivadas — haz clic para activarlas",
+      "Also prompt administrator accounts": "Solicitar credenciales también a administradores",
+      "Require admins to enter fresh credentials on login or app open too": "Exige que los administradores también ingresen credenciales nuevas al iniciar sesión o abrir la app"
     },
     "it": {
       "(None configured)": "(Nessuno configurato)",
@@ -1691,7 +1695,9 @@
       "Not Now": "Non ora",
       "Notifications enabled": "Notifiche attivate",
       "Turn on Allow Notifications for Lux in System Settings": "Attiva Consenti notifiche per Lux in Impostazioni di Sistema",
-      "macOS notifications are off — click to enable": "Le notifiche di macOS sono disattivate — fai clic per attivarle"
+      "macOS notifications are off — click to enable": "Le notifiche di macOS sono disattivate — fai clic per attivarle",
+      "Also prompt administrator accounts": "Richiedi credenziali anche agli amministratori",
+      "Require admins to enter fresh credentials on login or app open too": "Richiede anche agli amministratori di inserire nuove credenziali all'accesso o all'apertura dell'app"
     },
     "fil": {
       "(None configured)": "(Walang naka-configure)",
@@ -2222,7 +2228,9 @@
       "Not Now": "Hindi Muna",
       "Notifications enabled": "Naka-on na ang mga notipikasyon",
       "Turn on Allow Notifications for Lux in System Settings": "I-on ang Allow Notifications para sa Lux sa System Settings",
-      "macOS notifications are off — click to enable": "Naka-off ang mga notipikasyon sa macOS — i-click para i-on"
+      "macOS notifications are off — click to enable": "Naka-off ang mga notipikasyon sa macOS — i-click para i-on",
+      "Also prompt administrator accounts": "Humingi rin ng kredensyal sa mga administrator",
+      "Require admins to enter fresh credentials on login or app open too": "Hilingin din sa mga admin na maglagay ng bagong kredensyal sa pag-login o pagbukas ng app"
     },
     "zh": {
       "(None configured)": "（未配置）",
@@ -2753,7 +2761,9 @@
       "Not Now": "暂不",
       "Notifications enabled": "通知已开启",
       "Turn on Allow Notifications for Lux in System Settings": "请在“系统设置”中为 Lux 开启“允许通知”",
-      "macOS notifications are off — click to enable": "macOS 通知已关闭 — 点击开启"
+      "macOS notifications are off — click to enable": "macOS 通知已关闭 — 点击开启",
+      "Also prompt administrator accounts": "也提示管理员账户输入凭据",
+      "Require admins to enter fresh credentials on login or app open too": "要求管理员在登录或打开应用时也重新输入凭据"
     }
   }
 }

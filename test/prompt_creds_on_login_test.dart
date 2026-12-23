@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lux/const/const.dart';
 import 'package:lux/core/core_config.dart';
 import 'package:lux/core/core_manager.dart';
 import 'package:lux/util/utils.dart';
@@ -201,6 +202,77 @@ void main() {
               isLaunchFromStartUp: true,
               autoLaunchEnabled: true),
           isTrue);
+    });
+
+    test(
+        'login mode with currentOsSessionId prompts on new session even when launched manually',
+        () {
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: false,
+              autoLaunchEnabled: true,
+              currentOsSessionId: 'sess-2',
+              lastPromptedOsSessionId: 'sess-1'),
+          isTrue);
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: false,
+              autoLaunchEnabled: true,
+              currentOsSessionId: 'sess-2',
+              lastPromptedOsSessionId: ''),
+          isTrue);
+    });
+
+    test(
+        'login mode with matching currentOsSessionId skips same-session manual relaunch',
+        () {
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: false,
+              autoLaunchEnabled: true,
+              currentOsSessionId: 'sess-2',
+              lastPromptedOsSessionId: 'sess-2'),
+          isFalse);
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'login',
+              isLaunchFromStartUp: true,
+              autoLaunchEnabled: true,
+              currentOsSessionId: 'sess-2',
+              lastPromptedOsSessionId: 'sess-2'),
+          isTrue);
+      expect(
+          shouldPromptCredsOnLaunch(
+              mode: 'always',
+              isLaunchFromStartUp: false,
+              autoLaunchEnabled: true,
+              currentOsSessionId: 'sess-2',
+              lastPromptedOsSessionId: 'sess-2'),
+          isTrue);
+    });
+  });
+
+  group('hasLaunchFromStartupArg', () {
+    test('matches launch_from_startup, --autostart, and --startup', () {
+      expect(hasLaunchFromStartupArg(const ['launch_from_startup']), isTrue);
+      expect(hasLaunchFromStartupArg(const ['--autostart']), isTrue);
+      expect(hasLaunchFromStartupArg(const ['--startup']), isTrue);
+      expect(hasLaunchFromStartupArg(const ['--foo', '--autostart']), isTrue);
+      expect(hasLaunchFromStartupArg(const []), isFalse);
+      expect(hasLaunchFromStartupArg(const ['--debug']), isFalse);
+    });
+  });
+
+  group('lastPromptedOsSessionId prefs', () {
+    test('defaults to empty, round-trips, and clears when empty', () async {
+      expect(await readLastPromptedOsSessionId(), '');
+      await writeLastPromptedOsSessionId('boot-42');
+      expect(await readLastPromptedOsSessionId(), 'boot-42');
+      await writeLastPromptedOsSessionId('');
+      expect(await readLastPromptedOsSessionId(), '');
     });
   });
 

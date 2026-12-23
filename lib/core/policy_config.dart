@@ -12,6 +12,7 @@ import 'core_config.dart';
 /// {
 ///   "version": 1,
 ///   "promptCredsOnLogin": "login",
+///   "promptAdmins": true,
 ///   "restrictStandardUsers": true,
 ///   "clearCredsOnLogoff": true,
 ///   "allowProxySwitching": true,
@@ -23,6 +24,7 @@ import 'core_config.dart';
 class MachinePolicy {
   final int version;
   final String promptCredsOnLogin;
+  final bool promptAdmins;
   final bool restrictStandardUsers;
   final bool clearCredsOnLogoff;
   final bool allowProxySwitching;
@@ -32,6 +34,7 @@ class MachinePolicy {
   const MachinePolicy({
     this.version = 1,
     this.promptCredsOnLogin = '',
+    this.promptAdmins = true,
     this.restrictStandardUsers = false,
     this.clearCredsOnLogoff = false,
     this.allowProxySwitching = true,
@@ -63,6 +66,9 @@ class MachinePolicy {
       version: (json['version'] as num?)?.toInt() ?? 1,
       promptCredsOnLogin:
           _normalizePolicyPromptMode(json['promptCredsOnLogin'] as String?),
+      promptAdmins: json.containsKey('promptAdmins')
+          ? json['promptAdmins'] == true
+          : true,
       restrictStandardUsers: json['restrictStandardUsers'] == true,
       clearCredsOnLogoff: json['clearCredsOnLogoff'] == true,
       allowProxySwitching: json.containsKey('allowProxySwitching')
@@ -77,6 +83,7 @@ class MachinePolicy {
         'version': version,
         if (promptCredsOnLogin.isNotEmpty)
           'promptCredsOnLogin': promptCredsOnLogin,
+        'promptAdmins': promptAdmins,
         'restrictStandardUsers': restrictStandardUsers,
         'clearCredsOnLogoff': clearCredsOnLogoff,
         'allowProxySwitching': allowProxySwitching,
@@ -87,6 +94,7 @@ class MachinePolicy {
   MachinePolicy copyWith({
     int? version,
     String? promptCredsOnLogin,
+    bool? promptAdmins,
     bool? restrictStandardUsers,
     bool? clearCredsOnLogoff,
     bool? allowProxySwitching,
@@ -96,6 +104,7 @@ class MachinePolicy {
     return MachinePolicy(
       version: version ?? this.version,
       promptCredsOnLogin: promptCredsOnLogin ?? this.promptCredsOnLogin,
+      promptAdmins: promptAdmins ?? this.promptAdmins,
       restrictStandardUsers:
           restrictStandardUsers ?? this.restrictStandardUsers,
       clearCredsOnLogoff: clearCredsOnLogoff ?? this.clearCredsOnLogoff,
@@ -111,6 +120,7 @@ class MachinePolicy {
     return other is MachinePolicy &&
         other.version == version &&
         other.promptCredsOnLogin == promptCredsOnLogin &&
+        other.promptAdmins == promptAdmins &&
         other.restrictStandardUsers == restrictStandardUsers &&
         other.clearCredsOnLogoff == clearCredsOnLogoff &&
         other.allowProxySwitching == allowProxySwitching &&
@@ -122,6 +132,7 @@ class MachinePolicy {
   int get hashCode => Object.hash(
         version,
         promptCredsOnLogin,
+        promptAdmins,
         restrictStandardUsers,
         clearCredsOnLogoff,
         allowProxySwitching,
@@ -137,6 +148,7 @@ class PolicyStatus {
   final bool isAdmin;
   final bool isRestricted;
   final bool seedPresent;
+  final String osSessionId;
   final MachinePolicy policy;
 
   const PolicyStatus({
@@ -144,6 +156,7 @@ class PolicyStatus {
     this.isAdmin = false,
     this.isRestricted = false,
     this.seedPresent = false,
+    this.osSessionId = '',
     this.policy = const MachinePolicy(),
   });
 
@@ -159,6 +172,7 @@ class PolicyStatus {
       isAdmin: json['isAdmin'] == true,
       isRestricted: json['isRestricted'] == true,
       seedPresent: json['seedPresent'] == true,
+      osSessionId: json['osSessionId']?.toString() ?? '',
       policy: parsedPolicy,
     );
   }
@@ -168,6 +182,7 @@ class PolicyStatus {
         'isAdmin': isAdmin,
         'isRestricted': isRestricted,
         'seedPresent': seedPresent,
+        'osSessionId': osSessionId,
         'policy': policy.toJson(),
       };
 
@@ -176,6 +191,7 @@ class PolicyStatus {
     bool? isAdmin,
     bool? isRestricted,
     bool? seedPresent,
+    String? osSessionId,
     MachinePolicy? policy,
   }) {
     return PolicyStatus(
@@ -183,6 +199,7 @@ class PolicyStatus {
       isAdmin: isAdmin ?? this.isAdmin,
       isRestricted: isRestricted ?? this.isRestricted,
       seedPresent: seedPresent ?? this.seedPresent,
+      osSessionId: osSessionId ?? this.osSessionId,
       policy: policy ?? this.policy,
     );
   }
@@ -195,12 +212,19 @@ class PolicyStatus {
         other.isAdmin == isAdmin &&
         other.isRestricted == isRestricted &&
         other.seedPresent == seedPresent &&
+        other.osSessionId == osSessionId &&
         other.policy == policy;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(managed, isAdmin, isRestricted, seedPresent, policy);
+  int get hashCode => Object.hash(
+        managed,
+        isAdmin,
+        isRestricted,
+        seedPresent,
+        osSessionId,
+        policy,
+      );
 }
 
 /// Platform path for machine-wide `policy.json`.
@@ -312,17 +336,35 @@ Map<String, dynamic> stripCredentialsFromConfigMap(
 }
 
 /// Resolves the effective `promptCredsOnLogin` mode (`'off'`, `'login'`, or
-/// `'always'`). A non-empty [MachinePolicy.promptCredsOnLogin] ALWAYS overrides
-/// the user's local [localPrefsMode].
+/// `'always'`). A non-empty [MachinePolicy.promptCredsOnLogin] overrides the
+/// user's local [localPrefsMode] for standard users, and for administrators
+/// when [MachinePolicy.promptAdmins] is true.
 String effectivePromptCredsOnLoginMode({
   required String localPrefsMode,
   MachinePolicy? machinePolicy,
+  bool isAdmin = false,
 }) {
   final policyMode = machinePolicy?.promptCredsOnLogin.trim() ?? '';
-  if (policyMode.isNotEmpty) {
+  if (policyMode.isNotEmpty && (!isAdmin || machinePolicy!.promptAdmins)) {
     return normalizePromptCredsOnLoginMode(policyMode);
   }
   return normalizePromptCredsOnLoginMode(localPrefsMode);
+}
+
+/// Pure helper determining whether saved HTTP/SOCKS5 credentials should be
+/// cleared on logoff/user switch or explicit app exit.
+bool shouldClearCredsForPolicy({
+  required MachinePolicy? machinePolicy,
+  required String effectiveMode,
+  required bool isAdmin,
+  required bool isLogoffOrUserSwitch,
+}) {
+  final policyClearOnLogoff = (machinePolicy?.clearCredsOnLogoff ?? false) &&
+      (!isAdmin || (machinePolicy?.promptAdmins ?? true));
+  if (isLogoffOrUserSwitch) {
+    return policyClearOnLogoff || effectiveMode != 'off';
+  }
+  return policyClearOnLogoff || effectiveMode == 'always';
 }
 
 /// Parses `whoami.exe /groups /fo csv /nh` output to check for the
