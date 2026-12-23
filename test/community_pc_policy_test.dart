@@ -818,7 +818,13 @@ void main() {
       expect(
           iss.contains('PrivilegesRequiredOverridesAllowed=dialog commandline'),
           isTrue);
-      expect(iss.contains('UsePreviousPrivileges=yes'), isTrue);
+      expect(iss.contains('UsePreviousPrivileges=no'), isTrue);
+      expect(iss.contains('UsePreviousPrivileges=yes'), isFalse);
+      expect(
+          iss.contains(
+              r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{80DF132E-434A-4DAB-9BC8-48A79C8383B9}_is1"),
+          isTrue);
+      expect(iss.contains('RegDeleteKeyIncludingSubkeys('), isTrue);
       expect(iss.contains(r'C:\ProgramData\Lux'), isTrue);
       expect(iss.contains(r'C:\ProgramData\LuxService\private'), isTrue);
       expect(iss.contains('IsAdminInstallMode()'), isTrue);

@@ -383,8 +383,16 @@ void main() {
   group('windows/packaging/exe/setup.iss invariants', () {
     test('has CleanupStalePerUserInstalls and balanced Pascal begin/end', () {
       final iss = File('windows/packaging/exe/setup.iss').readAsStringSync();
+      expect(iss, contains('UsePreviousPrivileges=no'));
+      expect(iss, isNot(contains('UsePreviousPrivileges=yes')));
       expect(iss, contains('procedure CleanupStalePerUserInstalls();'));
       expect(iss, contains('CleanupStalePerUserInstalls();'));
+      expect(
+        iss,
+        contains(
+          "RegDeleteKeyIncludingSubkeys(\n    HKCU,\n    'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{80DF132E-434A-4DAB-9BC8-48A79C8383B9}_is1'\n  );",
+        ),
+      );
       expect(iss, contains("ProfileName <> 'PUBLIC'"));
       expect(iss, contains("ProfileName <> 'DEFAULT'"));
       expect(iss, contains("ProfileName <> 'DEFAULT USER'"));

@@ -394,6 +394,24 @@ build_windows_github() {
   TMP_DIR="$(mktemp -d /tmp/lux_gh_win_XXXXXX)"
   trap 'rm -rf "${TMP_DIR:-}"; trap - RETURN' RETURN
 
+  # 0. Resolve GitHub Actions repo & remote (miguelAngelo1999/lux has Actions disabled).
+  local gh_repo="miguelAngelo1999/lux-app"
+  local gh_remote=""
+  if git -C "$REPO" remote get-url lux-app >/dev/null 2>&1; then
+    gh_remote="lux-app"
+  elif git -C "$REPO" remote get-url origin >/dev/null 2>&1; then
+    local origin_url
+    origin_url=$(git -C "$REPO" remote get-url origin)
+    if [[ "$origin_url" == *"miguelAngelo1999/lux-app"* ]]; then
+      gh_remote="origin"
+    fi
+  fi
+  if [ -z "$gh_remote" ]; then
+    echo "ERROR: No git remote configured for ${gh_repo} (expected 'lux-app' or 'origin' pointing to ${gh_repo})" >&2
+    return 1
+  fi
+  echo "==> [Windows/GitHub] Target repo: $gh_repo (git remote: $gh_remote)"
+
   # 1. Bundle Mac-cross-compiled Windows cores (Win7-11 lux_core.exe + lux_win7.exe)
   mkdir -p "$TMP_DIR/cores" "$TMP_DIR/dl"
   cp -f "$WIN_CORE_CACHED_EXE" "$TMP_DIR/cores/lux_core.exe"
@@ -401,16 +419,16 @@ build_windows_github() {
   (cd "$TMP_DIR/cores" && zip -j -1 -q "$TMP_DIR/lux-win-cores.zip" lux_core.exe lux_win7.exe)
 
   # 2. Ensure prerelease 'win-build-staging' exists, then upload core binaries BEFORE triggering workflow
-  if ! gh release view win-build-staging --repo miguelAngelo1999/lux >/dev/null 2>&1; then
+  if ! gh release view win-build-staging --repo "$gh_repo" >/dev/null 2>&1; then
     local target_ref
-    target_ref=$(git -C "$REPO" rev-parse --verify origin/rebuild/clean-base 2>/dev/null || echo "main")
+    target_ref=$(git -C "$REPO" rev-parse --verify "${gh_remote}/rebuild/clean-base" 2>/dev/null || git -C "$REPO" rev-parse --verify origin/rebuild/clean-base 2>/dev/null || echo "main")
     echo "==> [Windows/GitHub] Creating prerelease win-build-staging (target $target_ref)..."
-    gh release create win-build-staging --repo miguelAngelo1999/lux --target "$target_ref" \
+    gh release create win-build-staging --repo "$gh_repo" --target "$target_ref" \
       --prerelease --title "Windows Build Staging Cores" \
       --notes "Ephemeral Windows core binaries consumed by build-windows.yml" >/dev/null
   fi
   echo "==> [Windows/GitHub] Uploading lux-win-cores.zip ($WIN_HASH)..."
-  gh release upload win-build-staging "$TMP_DIR/lux-win-cores.zip" --repo miguelAngelo1999/lux --clobber
+  gh release upload win-build-staging "$TMP_DIR/lux-win-cores.zip" --repo "$gh_repo" --clobber
 
   # 3. Create ephemeral commit on 'win-build-staging' without touching working tree/index/branch
   local STAGING_INDEX="$TMP_DIR/git.index"
@@ -434,14 +452,14 @@ EOF
   local tree_sha staging_sha
   tree_sha=$(GIT_INDEX_FILE="$STAGING_INDEX" git -C "$REPO" write-tree)
   staging_sha=$(git -C "$REPO" commit-tree "$tree_sha" -p HEAD -m "ci(win-build): build Windows $VERSION ($CHANNEL)")
-  echo "==> [Windows/GitHub] Pushing staging commit ${staging_sha:0:8} to origin/win-build-staging..."
-  git -C "$REPO" push -f origin "${staging_sha}:refs/heads/win-build-staging"
+  echo "==> [Windows/GitHub] Pushing staging commit ${staging_sha:0:8} to ${gh_remote}/win-build-staging..."
+  git -C "$REPO" push -f "$gh_remote" "${staging_sha}:refs/heads/win-build-staging"
 
   # 4. Locate and watch the triggered workflow run
   echo "==> [Windows/GitHub] Waiting for workflow run..."
   local run_id="" poll_i=0
   for poll_i in $(seq 1 30); do
-    run_id=$(gh run list --repo miguelAngelo1999/lux --workflow build-windows.yml \
+    run_id=$(gh run list --repo "$gh_repo" --workflow build-windows.yml \
       --commit "$staging_sha" --limit 1 --json databaseId -q '.[0].databaseId // empty' 2>/dev/null || true)
     if [ -n "$run_id" ]; then
       break
@@ -452,10 +470,10 @@ EOF
     echo "ERROR: Timed out waiting for GitHub Actions run for commit $staging_sha" >&2
     return 1
   fi
-  echo "==> [Windows/GitHub] Watching run $run_id (https://github.com/miguelAngelo1999/lux/actions/runs/$run_id)..."
-  if ! gh run watch "$run_id" --repo miguelAngelo1999/lux --interval 5 --exit-status; then
+  echo "==> [Windows/GitHub] Watching run $run_id (https://github.com/${gh_repo}/actions/runs/$run_id)..."
+  if ! gh run watch "$run_id" --repo "$gh_repo" --interval 5 --exit-status; then
     echo "ERROR: GitHub Actions Windows build failed (run $run_id):" >&2
-    gh run view "$run_id" --repo miguelAngelo1999/lux --log-failed | tail -n 60 >&2 || true
+    gh run view "$run_id" --repo "$gh_repo" --log-failed | tail -n 60 >&2 || true
     return 1
   fi
 
@@ -468,17 +486,17 @@ EOF
   if [ -n "$gh_tok" ]; then
     art_id=$(curl -sS --max-time 20 --proxy "$PROXY" \
       -H "Authorization: Bearer $gh_tok" \
-      "https://api.github.com/repos/miguelAngelo1999/lux/actions/runs/${run_id}/artifacts" \
+      "https://api.github.com/repos/${gh_repo}/actions/runs/${run_id}/artifacts" \
       | python3 -c "import sys,json; arts=json.load(sys.stdin).get('artifacts',[]); m=[a['id'] for a in arts if a.get('name')=='lux-windows-installer']; print(m[0] if m else '')" 2>/dev/null || true)
   fi
   if [ -n "$art_id" ]; then
     curl -sS -L --max-time 120 --proxy "$PROXY" \
       -H "Authorization: Bearer $gh_tok" \
       -o "$TMP_DIR/artifact.zip" \
-      "https://api.github.com/repos/miguelAngelo1999/lux/actions/artifacts/${art_id}/zip"
+      "https://api.github.com/repos/${gh_repo}/actions/artifacts/${art_id}/zip"
     unzip -oq "$TMP_DIR/artifact.zip" -d "$TMP_DIR/dl"
   else
-    gh run download "$run_id" --repo miguelAngelo1999/lux -n lux-windows-installer -D "$TMP_DIR/dl"
+    gh run download "$run_id" --repo "$gh_repo" -n lux-windows-installer -D "$TMP_DIR/dl"
   fi
   local dl_exe="$TMP_DIR/dl/Lux-${VERSION}-Windows-x64-Setup.exe"
   if [ ! -f "$dl_exe" ]; then
@@ -1045,6 +1063,64 @@ if [ "$CHANNEL" == "stable" ]; then
   $UPLOAD_PY "$REPO/scripts/publish_appcast_windows.py" "$VERSION" "$WIN_INSTALLER" --channel beta
 fi
 
+# ── Step 5.5: Sync download page versions & SHA-256s from appcasts ────────
+PAGE="$REPO/scripts/release-page/index.html"
+python3 - "$PAGE" "$REPO/appcast.json" "$REPO/appcast-beta.json" <<'PYEOF'
+import json, re, sys
+
+page_path, stable_path, beta_path = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(stable_path, encoding="utf-8") as f:
+    stable = json.load(f)
+with open(beta_path, encoding="utf-8") as f:
+    beta = json.load(f)
+with open(page_path, encoding="utf-8") as f:
+    html = f.read()
+
+stable_ver = stable["version"]
+beta_ver = beta["version"]
+
+# Top card MUST always reflect appcast.json (stable /mac and /win downloads).
+html, n_stable = re.subn(
+    r'(<div class="version">)v[0-9]+\.[0-9]+\.[0-9]+(</div>)',
+    rf'\g<1>v{stable_ver}\2',
+    html,
+    count=1,
+)
+assert n_stable == 1, f"Expected <div class=\"version\"> in {page_path}"
+
+# Yellow LATEST card MUST always reflect appcast-beta.json (/mac/beta and /win/beta).
+html, n_beta = re.subn(
+    r'(<span class="beta-ver">)v[0-9]+\.[0-9]+\.[0-9]+(</span>)',
+    rf'\g<1>v{beta_ver}\2',
+    html,
+    count=1,
+)
+assert n_beta == 1, f"Expected <span class=\"beta-ver\"> in {page_path}"
+
+# Keep SHA-256 block synced with appcast.json & appcast-beta.json with clear labels.
+checksum_block = (
+    '<div class="checksums">\n'
+    '      <h3>SHA-256</h3>\n'
+    f'      <div class="hash"><div class="hash-label">macOS (stable v{stable_ver})</div><div class="hash-value">{stable["macOS"]["sha256"]}</div></div>\n'
+    f'      <div class="hash"><div class="hash-label">Windows (stable v{stable_ver})</div><div class="hash-value">{stable["windows"]["sha256"]}</div></div>\n'
+    f'      <div class="hash"><div class="hash-label">macOS (latest v{beta_ver})</div><div class="hash-value">{beta["macOS"]["sha256"]}</div></div>\n'
+    f'      <div class="hash"><div class="hash-label">Windows (latest v{beta_ver})</div><div class="hash-value">{beta["windows"]["sha256"]}</div></div>\n'
+    '    </div>'
+)
+html, n_chk = re.subn(
+    r'<div class="checksums">.*?</div>\s*(?=<div class="history">)',
+    checksum_block + '\n    ',
+    html,
+    count=1,
+    flags=re.DOTALL,
+)
+assert n_chk == 1, f"Expected <div class=\"checksums\"> before <div class=\"history\"> in {page_path}"
+
+with open(page_path, "w", encoding="utf-8") as f:
+    f.write(html)
+print(f"==> Updated index.html: stable=v{stable_ver}, latest=v{beta_ver}")
+PYEOF
+
 # ── Step 6: Commit and push ────────────────────────────────────────────────
 # Remove temporary OAuth token symlink before staging git files
 if [ -n "$OAUTH_TEMP_LINK" ] && [ -e "$OAUTH_TEMP_LINK" ]; then
@@ -1069,11 +1145,8 @@ echo ""
 echo "==> $VERSION released on $CHANNEL (macOS + Windows)"
 echo "    push when ready: git push origin rebuild/clean-base"
 
-# ── Step 7: Update download page ──────────────────────────────────────────
-echo "==> Updating download page..."
-PAGE="$REPO/scripts/release-page/index.html"
-# Update version number in the page
-sed -i '' -E "s/v[0-9]+\.[0-9]+\.[0-9]+/v${VERSION}/g" "$PAGE"
+# ── Step 7: Publish download page ─────────────────────────────────────────
+echo "==> Publishing download page..."
 
 # Publish to here.now if credentials exist
 if [ -f "$HOME/.herenow/credentials" ]; then

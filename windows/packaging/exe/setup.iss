@@ -16,7 +16,7 @@ SetupIconFile={{SETUP_ICON_FILE}}
 WizardStyle=modern
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog commandline
-UsePreviousPrivileges=yes
+UsePreviousPrivileges=no
 MinVersion=6.1sp1
 ArchitecturesAllowed=x64 arm64
 ArchitecturesInstallIn64BitMode=x64 arm64
@@ -462,6 +462,14 @@ var
 begin
   if not IsAdminInstallMode() then
     Exit;
+
+  // Remove the installing user's stale per-user Uninstall registry entry so
+  // Windows "Installed Apps" doesn't show a duplicate entry after upgrading
+  // from a per-user install to All-Users.
+  RegDeleteKeyIncludingSubkeys(
+    HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{80DF132E-434A-4DAB-9BC8-48A79C8383B9}_is1'
+  );
 
   UsersRoot := ExpandConstant('{sd}\Users');
   if not DirExists(UsersRoot) then
