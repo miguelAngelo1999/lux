@@ -6,11 +6,14 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:lux/const/const.dart';
 import 'package:lux/core/core_config.dart';
 import 'package:lux/core/core_manager.dart';
+import 'package:lux/core/policy_config.dart';
 import 'package:lux/error.dart';
 import 'package:lux/model/app.dart';
 import 'package:lux/theme.dart';
+import 'package:lux/util/policy_writer.dart';
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/telemetry.dart' as telem;
 import 'package:lux/util/utils.dart' show convertLocale, getHomeDir;
@@ -89,6 +92,15 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   String _pendingUpdateVersion = '';
   String _languagePref = 'system';
   String _promptCredsOnLoginMode = 'off';
+  // Shared / Community PC Policy (Admin) editor state
+  String _policyPromptCreds = 'login';
+  bool _policyRestrictStandardUsers = true;
+  bool _policyClearCredsOnLogoff = true;
+  bool _policyAllowProxySwitching = true;
+  bool _policyLockQuit = false;
+  bool _policyAllUsersAutostart = true;
+  String _policyDefaultMode = 'mixed';
+  bool _policyBusy = false;
   UpdateInfo? _cachedUpdateInfo;
 
   MitmStatus? _mitmStatus;
@@ -240,6 +252,21 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
         if (mounted && _promptCredsOnLoginMode != mode) {
           setState(() => _promptCredsOnLoginMode = mode);
         }
+      }));
+      unawaited(widget.coreManager.getPolicyStatus().then((status) {
+        if (!mounted || !status.managed) return;
+        final p = status.policy;
+        setState(() {
+          _policyPromptCreds = p.promptCredsOnLogin.isNotEmpty
+              ? p.promptCredsOnLogin
+              : 'off';
+          _policyRestrictStandardUsers = p.restrictStandardUsers;
+          _policyClearCredsOnLogoff = p.clearCredsOnLogoff;
+          _policyAllowProxySwitching = p.allowProxySwitching;
+          _policyLockQuit = p.lockQuit;
+          _policyDefaultMode =
+              p.defaultMode.isNotEmpty ? p.defaultMode : 'mixed';
+        });
       }));
       var pending = await readPendingUpdateVersion();
       if (pending != null && pending.isNotEmpty) {
@@ -589,6 +616,23 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
                   : (v) => _save(s.copyWith(sensitiveInfoMode: v)),
             ),
           ),
+          if (!context.read<AppStateModel>().isRestrictedStandardUser)
+            SettingRow(
+              title: 'Shared / Community PC Policy (Admin)',
+              keywords: [
+                'shared',
+                'community',
+                'policy',
+                'admin',
+                'standard',
+                'restrict',
+                'kiosk',
+                'multi-user',
+                'autostart',
+                'logoff',
+              ],
+              build: (ctx) => _sharedPcPolicyTile(ctx),
+            ),
           if (widget.coreManager.isWindows)
             SettingRow(
               title: 'Background Service',
@@ -1571,6 +1615,245 @@ class _SettingsPageState extends State<SettingsPage> with WindowListener {
   }
 
   // ── Individual complex rows ────────────────────────────────────────────────
+
+  Future<void> _applySharedPcPolicy() async {
+    if (_policyBusy) return;
+    setState(() => _policyBusy = true);
+    try {
+      final rawConfig = await widget.coreManager.getRawConfig();
+      if (rawConfig == null) {
+        _notify('Could not read current configuration from core.', isError: true);
+        return;
+      }
+      final policy = MachinePolicy(
+        version: 1,
+        promptCredsOnLogin: _policyPromptCreds,
+        restrictStandardUsers: _policyRestrictStandardUsers,
+        clearCredsOnLogoff: _policyClearCredsOnLogoff,
+        allowProxySwitching: _policyAllowProxySwitching,
+        lockQuit: _policyLockQuit,
+        defaultMode: _policyDefaultMode,
+      );
+      final corePath = '${Paths.assetsBin.path}${Platform.pathSeparator}${LuxCoreName.name}';
+      final res = await applyMachinePolicyAsAdmin(
+        policy: policy,
+        rawConfig: rawConfig,
+        enableAllUsersAutostart: _policyAllUsersAutostart,
+        corePath: Platform.isMacOS ? corePath : null,
+      );
+      if (!mounted) return;
+      if (res.ok) {
+        await widget.coreManager.getPolicyStatus();
+        _notify('Shared PC policy saved for all users.');
+      } else if (res.cancelled) {
+        _notify('Administrator authentication cancelled.');
+      } else {
+        _notify(
+          res.error.isNotEmpty
+              ? 'Failed to save policy: ${res.error}'
+              : 'Failed to save shared PC policy.',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      if (mounted) _notify('Failed to save policy: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _policyBusy = false);
+    }
+  }
+
+  Future<void> _removeSharedPcPolicy() async {
+    if (_policyBusy) return;
+    setState(() => _policyBusy = true);
+    try {
+      final res = await removeMachinePolicyAsAdmin();
+      if (!mounted) return;
+      if (res.ok) {
+        await widget.coreManager.getPolicyStatus();
+        _notify('Machine policy disabled and removed.');
+      } else if (res.cancelled) {
+        _notify('Administrator authentication cancelled.');
+      } else {
+        _notify(
+          res.error.isNotEmpty
+              ? 'Failed to remove policy: ${res.error}'
+              : 'Failed to remove machine policy.',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      if (mounted) _notify('Failed to remove policy: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _policyBusy = false);
+    }
+  }
+
+  Widget _sharedPcPolicyTile(BuildContext context) {
+    final tokens = LuxTokens.of(context);
+    final policyStatus =
+        context.select<AppStateModel, PolicyStatus>((m) => m.policyStatus);
+    final isManaged = policyStatus.managed;
+
+    return Padding(
+      key: const Key('settings-shared-pc-policy-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              LuxIcon(LuxGlyph.shield, size: 15, color: tokens.cobalt),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TText(
+                  'Shared / Community PC Policy (Admin)',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textPrimary,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: (isManaged ? tokens.emerald : tokens.textMuted)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (isManaged ? tokens.emerald : tokens.textMuted)
+                        .withValues(alpha: 0.4),
+                    width: 0.75,
+                  ),
+                ),
+                child: TText(
+                  isManaged ? 'Active' : 'Not configured',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w500,
+                    color: isManaged ? tokens.emerald : tokens.textMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          TText(
+            'Locks standard OS accounts to username & password entry and shares your current proxies & rules (without saved credentials) for all users on this computer.',
+            style: TextStyle(fontSize: 11.5, color: tokens.textMuted),
+          ),
+          const SizedBox(height: 12),
+          segmentedTile<String>(
+            context: context,
+            title: 'Require fresh credentials',
+            subtitle:
+                'Overrides local user preference for when Lux clears credentials and asks again.',
+            value: _policyPromptCreds,
+            options: const ['off', 'login', 'always'],
+            label: (v) => switch (v) {
+              'login' => 'On login & restart',
+              'always' => 'On every app open',
+              _ => 'Off',
+            },
+            onChanged: (v) => setState(() => _policyPromptCreds = v),
+          ),
+          switchTile(
+            title: 'Restrict standard users (username & password only)',
+            subtitle:
+                'Hide Settings, Rules, Logs, Add/Delete Proxy, mode switcher, and updates for non-admin accounts.',
+            value: _policyRestrictStandardUsers,
+            onChanged: _policyBusy
+                ? null
+                : (v) => setState(() => _policyRestrictStandardUsers = v),
+          ),
+          switchTile(
+            title: 'Clear saved credentials on logoff / user switch',
+            subtitle:
+                'Wipes stored HTTP/SOCKS5 credentials when a user signs out, switches accounts, or exits Lux.',
+            value: _policyClearCredsOnLogoff,
+            onChanged: _policyBusy
+                ? null
+                : (v) => setState(() => _policyClearCredsOnLogoff = v),
+          ),
+          switchTile(
+            title: 'Allow standard users to switch saved proxies',
+            subtitle:
+                'Let standard users pick among administrator-provided proxies.',
+            value: _policyAllowProxySwitching,
+            onChanged: _policyBusy
+                ? null
+                : (v) => setState(() => _policyAllowProxySwitching = v),
+          ),
+          switchTile(
+            title: 'Lock quit for standard users',
+            subtitle:
+                'Hide the Quit menu item and block exit requests from standard users.',
+            value: _policyLockQuit,
+            onChanged:
+                _policyBusy ? null : (v) => setState(() => _policyLockQuit = v),
+          ),
+          switchTile(
+            title: 'Start Lux automatically for all users at login',
+            subtitle:
+                'Registers a machine-wide login entry (HKLM Run on Windows, LaunchAgent on macOS).',
+            value: _policyAllUsersAutostart,
+            onChanged: _policyBusy
+                ? null
+                : (v) => setState(() => _policyAllUsersAutostart = v),
+          ),
+          segmentedTile<String>(
+            context: context,
+            title: 'Default mode for new users',
+            subtitle:
+                'Initial proxy mode written into the shared seed configuration.',
+            value: _policyDefaultMode,
+            options: const ['mixed', 'system', 'tun'],
+            label: (v) => switch (v) {
+              'system' => 'System',
+              'tun' => 'TUN',
+              _ => 'Mixed',
+            },
+            onChanged: (v) => setState(() => _policyDefaultMode = v),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                key: const Key('settings-apply-machine-policy-button'),
+                onPressed: _policyBusy ? null : _applySharedPcPolicy,
+                icon: _policyBusy
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.6,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.admin_panel_settings, size: 15),
+                label: const TText(
+                  'Save Policy & Share Current Proxies/Rules for All Users (Admin)',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+              if (isManaged)
+                OutlinedButton.icon(
+                  key: const Key('settings-remove-machine-policy-button'),
+                  onPressed: _policyBusy ? null : _removeSharedPcPolicy,
+                  icon: const Icon(Icons.delete_outline, size: 15),
+                  label: const TText(
+                    'Disable & Remove Machine Policy (Admin)',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _windowsServiceTile(BuildContext context) {
     final tokens = LuxTokens.of(context);

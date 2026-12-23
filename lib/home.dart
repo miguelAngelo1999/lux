@@ -37,6 +37,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/core_config.dart';
+import 'core/policy_config.dart';
 import 'util/cert_trust.dart';
 
 /// Decides how Flutter's `AppLifecycleListener.onExitRequested` should behave.
@@ -586,8 +587,19 @@ class _HomeState extends State<Home>
             ? updateInfo.latestVersion
             : await readPendingUpdateVersion();
         _lastTrayPendingUpdateVersion = pendingVersion;
+        final appState = mounted
+            ? Provider.of<AppStateModel>(context, listen: false)
+            : null;
+        final isRestricted = appState?.isRestrictedStandardUser ?? false;
+        final allowProxySwitching = appState?.allowProxySwitching ?? true;
+        final lockQuit = appState?.isQuitLocked ?? false;
         if (coreManager == null) {
-          initSystemTray(pendingUpdateVersion: pendingVersion);
+          initSystemTray(
+            pendingUpdateVersion: pendingVersion,
+            isRestricted: isRestricted,
+            allowProxySwitching: allowProxySwitching,
+            lockQuit: lockQuit,
+          );
           continue;
         }
         try {
@@ -598,9 +610,17 @@ class _HomeState extends State<Home>
             proxies: proxyList.proxies,
             selectedProxyId: proxyList.id,
             pendingUpdateVersion: pendingVersion,
+            isRestricted: isRestricted,
+            allowProxySwitching: allowProxySwitching,
+            lockQuit: lockQuit,
           );
         } catch (_) {
-          initSystemTray(pendingUpdateVersion: pendingVersion);
+          initSystemTray(
+            pendingUpdateVersion: pendingVersion,
+            isRestricted: isRestricted,
+            allowProxySwitching: allowProxySwitching,
+            lockQuit: lockQuit,
+          );
         }
       } while (_trayRefreshQueued && mounted);
     } finally {
@@ -706,16 +726,28 @@ class _HomeState extends State<Home>
     final winSvcHealth =
         winSvcReadyFuture != null ? bootResults[4] as WindowsServiceHealth? : null;
 
-    unawaited(initAppLog(curHomeDir).then((_) {
-      appLog('APP', 'init started homeDir=$curHomeDir');
-    }));
+    // M4: Ensure logs/ is created by the desktop user BEFORE spawning lux_core
+    // (which runs elevated on macOS and would otherwise create logs/ as root).
+    try {
+      Directory(path.join(curHomeDir, 'logs')).createSync(recursive: true);
+    } catch (_) {}
+    await initAppLog(curHomeDir);
+    appLog('APP', 'init started homeDir=$curHomeDir');
 
-    // Adopt a pre-started LuxCoreService worker's port if it is already running
-    // from WTS_SESSION_LOGON; otherwise pick a fresh local port.
-    final int port =
-        (winSvcHealth != null && winSvcHealth.running && winSvcHealth.corePort >= 1024)
-            ? winSvcHealth.corePort
-            : await findAvailablePort(8000, 9000);
+    // W4: Adopt a pre-started LuxCoreService worker's port ONLY when /status
+    // confirms both homeDir and userSid match the current desktop user (so
+    // Fast User Switching never hijacks another user's worker).
+    bool canAdoptWorker = false;
+    if (winSvcClient != null &&
+        winSvcHealth != null &&
+        winSvcHealth.running &&
+        winSvcHealth.corePort >= 1024) {
+      canAdoptWorker = await winSvcClient
+          .doesRunningCoreMatchCurrentUser(winSvcHealth, curHomeDir);
+    }
+    final int port = canAdoptWorker
+        ? winSvcHealth!.corePort
+        : await findAvailablePort(8000, 9000);
 
     var needElevate = true;
     var homeDirArg = '-home_dir=$curHomeDir';
@@ -732,7 +764,12 @@ class _HomeState extends State<Home>
     final isPostUpdateRelaunch = await _consumePostUpdateRelaunchOnce();
     var willPromptCredsOnLaunch = false;
     try {
-      final mode = await readPromptCredsOnLoginMode();
+      final localMode = await readPromptCredsOnLoginMode();
+      final machinePolicy = await readLocalMachinePolicy();
+      final mode = effectivePromptCredsOnLoginMode(
+        localPrefsMode: localMode,
+        machinePolicy: machinePolicy,
+      );
       final autoLaunch = await readAutoLaunch();
       willPromptCredsOnLaunch = shouldPromptCredsOnLaunch(
         mode: mode,
@@ -901,6 +938,9 @@ class _HomeState extends State<Home>
     if (appState.osCompat == null) {
       unawaited(coreManager?.refreshOsCompat());
     }
+    unawaited(coreManager?.getPolicyStatus().then((_) {
+      if (mounted) _refreshTray();
+    }));
     unawaited(_reportStartupTelemetry(appState));
     unawaited(_scanBlackboxForTelemetry());
     _eventChannelSub?.cancel();
@@ -967,15 +1007,28 @@ class _HomeState extends State<Home>
               }
             case 'open_home_dir':
               {
-                launchUrl(Uri.file(homeDir));
+                if (!appState.isRestrictedStandardUser) {
+                  launchUrl(Uri.file(homeDir));
+                }
               }
             case 'open_web_dashboard':
               {
-                launchUrl(Uri.parse(urlStr));
+                if (!appState.isRestrictedStandardUser) {
+                  launchUrl(Uri.parse(urlStr));
+                }
               }
             case 'exit_app':
               {
+                if (appState.isQuitLocked) {
+                  return;
+                }
                 _explicitExitRequested = true;
+                _cancelAllTimers();
+                notifier.suppressDuringShutdown();
+                await _clearCredentialsIfPolicyRequires(
+                  appState,
+                  isLogoffOrUserSwitch: false,
+                );
                 await telem
                     .flushTelemetry(stopTimer: true)
                     .timeout(const Duration(seconds: 3), onTimeout: () {});
@@ -1197,9 +1250,31 @@ class _HomeState extends State<Home>
   /// Watchdog — restarts the core if it stopped unexpectedly while the user
   /// wanted it running. Runs every 30 seconds.
   Future<void> _watchdog() async {
-    if (coreManager == null) return;
+    if (!mounted ||
+        _explicitExitRequested ||
+        coreManager == null ||
+        coreManager!.isExiting ||
+        !isCoreReady.value) {
+      return;
+    }
     final appState = Provider.of<AppStateModel>(context, listen: false);
     await _watchdogController.tick(coreManager!, appState);
+  }
+
+  void _cancelAllTimers() {
+    _watchdogTimer?.cancel();
+    _watchdogTimer = null;
+    _telemetryBlackboxTimer?.cancel();
+    _telemetryBlackboxTimer = null;
+    _telemetryHeartbeatTimer?.cancel();
+    _telemetryHeartbeatTimer = null;
+    _telemetryConnTimer?.cancel();
+    _telemetryConnTimer = null;
+    _telemetryStartupFlushTimer?.cancel();
+    _telemetryStartupFlushTimer = null;
+    _autoSwitchDebounce?.cancel();
+    _autoSwitchDebounce = null;
+    coreManager?.cancelNetworkTimers();
   }
 
   /// First-core-ready startup path. Normally just runs [initClient]
@@ -1232,7 +1307,14 @@ class _HomeState extends State<Home>
     if (!_handledLoginCredsPrompt) {
       _handledLoginCredsPrompt = true;
       try {
-        final mode = await readPromptCredsOnLoginMode();
+        final localMode = await readPromptCredsOnLoginMode();
+        final policyStatus = mgr != null
+            ? await mgr.getPolicyStatus()
+            : PolicyStatus.unmanaged;
+        final mode = effectivePromptCredsOnLoginMode(
+          localPrefsMode: localMode,
+          machinePolicy: policyStatus.managed ? policyStatus.policy : null,
+        );
         final autoLaunch = await readAutoLaunch();
         final isPostUpdateRelaunch = await _consumePostUpdateRelaunchOnce();
         // Upgrade migration: a user who enabled promptCredsOnLogin on an early
@@ -1393,6 +1475,9 @@ class _HomeState extends State<Home>
       try {
         final detail = await coreManager!.getProxyDetail(proxyId);
         if (!mounted) return;
+        final isRestricted =
+            Provider.of<AppStateModel>(context, listen: false)
+                .isRestrictedStandardUser;
         await showDialog<void>(
           context: context,
           barrierDismissible: false,
@@ -1401,6 +1486,7 @@ class _HomeState extends State<Home>
             initialValue: detail,
             focusPasswordForReauth: true,
             clearUsernameForReauth: clearUsernameForReauth,
+            credentialsOnly: isRestricted,
             // Validate the freshly-saved credentials via testProxyDelayDetailed
             // so only genuine 407 auth failures blame the password, while
             // network/PAC outages report an honest unreachable message and
@@ -1544,6 +1630,9 @@ class _HomeState extends State<Home>
     final mgr = coreManager;
     if (mgr == null ||
         !mounted ||
+        _explicitExitRequested ||
+        mgr.isExiting ||
+        !isCoreReady.value ||
         telem.telemetryLevel == telem.TelemetryLevel.off) {
       return;
     }
@@ -1574,6 +1663,9 @@ class _HomeState extends State<Home>
     final mgr = coreManager;
     if (mgr == null ||
         !mounted ||
+        _explicitExitRequested ||
+        mgr.isExiting ||
+        !isCoreReady.value ||
         telem.telemetryLevel != telem.TelemetryLevel.full) {
       return;
     }
@@ -1653,6 +1745,8 @@ class _HomeState extends State<Home>
           .flushTelemetry(stopTimer: true)
           .timeout(const Duration(seconds: 3), onTimeout: () {}),
       safeExitCore: () async {
+        _cancelAllTimers();
+        notifier.suppressDuringShutdown();
         await coreManager?.safeExit();
       },
     );
@@ -1660,13 +1754,8 @@ class _HomeState extends State<Home>
 
   @override
   void dispose() {
-    _watchdogTimer?.cancel();
-    _telemetryBlackboxTimer?.cancel();
-    _telemetryHeartbeatTimer?.cancel();
-    _telemetryConnTimer?.cancel();
-    _telemetryStartupFlushTimer?.cancel();
+    _cancelAllTimers();
     _connectivitySub?.cancel();
-    _autoSwitchDebounce?.cancel();
     _eventChannelSub?.cancel();
     coreManager?.certPrompt.removeListener(_onCertPrompt);
     coreManager?.dispose();
@@ -1724,6 +1813,8 @@ class _HomeState extends State<Home>
       await windowManager.show();
       await windowManager.focus();
     } else if (key == 'check_updates') {
+      final appState = Provider.of<AppStateModel>(context, listen: false);
+      if (appState.isRestrictedStandardUser) return;
       await windowManager.setSkipTaskbar(false);
       await windowManager.show();
       await windowManager.focus();
@@ -1742,7 +1833,11 @@ class _HomeState extends State<Home>
           if (mounted) notifier.show(tl(context, 'You are up to date'));
         }
       } catch (e) {
-        if (mounted) notifier.show('Update check failed: $e');
+        if (mounted && !isTransientCoreConnectionError(e)) {
+          notifier.show(
+            '${tl(context, 'Update check failed')}: ${extractErrorMessage(e)}',
+          );
+        }
       }
     } else if (key == 'connect') {
       final appState = Provider.of<AppStateModel>(context, listen: false);
@@ -1772,6 +1867,8 @@ class _HomeState extends State<Home>
       await coreManager?.manualStop();
       _refreshTray();
     } else if (key.startsWith('proxy_select_')) {
+      final appState = Provider.of<AppStateModel>(context, listen: false);
+      if (!appState.allowProxySwitching) return;
       // Switch to selected proxy
       final proxyId = key.replaceFirst('proxy_select_', '');
       try {
@@ -1782,6 +1879,28 @@ class _HomeState extends State<Home>
       }
       _refreshTray();
     } else if (key.startsWith('proxy_edit_')) {
+      final appState = Provider.of<AppStateModel>(context, listen: false);
+      if (appState.isRestrictedStandardUser && coreManager != null) {
+        final proxyId = key.replaceFirst('proxy_edit_', '');
+        try {
+          await windowManager.show();
+          await windowManager.focus();
+          final detail = await coreManager!.getProxyDetail(proxyId);
+          if (!mounted || detail == null) return;
+          await showDialog<void>(
+            context: context,
+            builder: (_) => ProxyEditDialog(
+              coreManager: coreManager!,
+              initialValue: detail,
+              credentialsOnly: true,
+              onSaved: _refreshTray,
+            ),
+          );
+        } catch (e) {
+          debugPrint('Restricted proxy edit error: $e');
+        }
+        return;
+      }
       // Show native Swift floating panel near menubar
       if (Platform.isMacOS && coreManager != null) {
         try {
@@ -1809,7 +1928,15 @@ class _HomeState extends State<Home>
         }
       }
     } else if (key == 'exit_app') {
+      final appState = Provider.of<AppStateModel>(context, listen: false);
+      if (appState.isQuitLocked) return;
       _explicitExitRequested = true;
+      _cancelAllTimers();
+      notifier.suppressDuringShutdown();
+      await _clearCredentialsIfPolicyRequires(
+        appState,
+        isLogoffOrUserSwitch: false,
+      );
       await telem
           .flushTelemetry(stopTimer: true)
           .timeout(const Duration(seconds: 3), onTimeout: () {});
@@ -1910,6 +2037,34 @@ class _HomeState extends State<Home>
     resetSystemProxy();
   }
 
+  Future<void> _clearCredentialsIfPolicyRequires(
+    AppStateModel appState, {
+    required bool isLogoffOrUserSwitch,
+  }) async {
+    final mgr = coreManager;
+    if (mgr == null) return;
+    try {
+      final localMode = await readPromptCredsOnLoginMode();
+      final policy = appState.policyStatus.managed
+          ? appState.policyStatus.policy
+          : await readLocalMachinePolicy();
+      final effectiveMode = effectivePromptCredsOnLoginMode(
+        localPrefsMode: localMode,
+        machinePolicy: policy,
+      );
+      final shouldClear = isLogoffOrUserSwitch
+          ? (policy?.clearCredsOnLogoff ?? false) || effectiveMode != 'off'
+          : (policy?.clearCredsOnLogoff ?? false) || effectiveMode == 'always';
+      if (shouldClear) {
+        await mgr.clearHttpSocksCredentials(
+          clearUsername: effectiveMode != 'off',
+        );
+      }
+    } catch (e) {
+      appLog('POLICY', 'credential clear check failed: $e');
+    }
+  }
+
   @override
   onPowerMonitorUserChanged() async {
     if (coreManager == null) {
@@ -1921,6 +2076,13 @@ class _HomeState extends State<Home>
       if (isStarted) {
         stopped = true;
         await coreManager!.manualStop();
+      }
+      if (mounted) {
+        final appState = Provider.of<AppStateModel>(context, listen: false);
+        await _clearCredentialsIfPolicyRequires(
+          appState,
+          isLogoffOrUserSwitch: true,
+        );
       }
     } catch (e) {
       appLog('POWER', 'stop on user change failed: ${CoreManager.formatCoreError(e)}');

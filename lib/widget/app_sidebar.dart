@@ -678,6 +678,8 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
         context.select<AppStateModel, bool>((m) => m.isStarted);
     final advancedMode =
         context.select<AppStateModel, bool>((m) => m.advancedMode);
+    final isRestricted =
+        context.select<AppStateModel, bool>((m) => m.isRestrictedStandardUser);
     final visualTier =
         context.select<AppStateModel, VisualEffectsTier>((m) => m.visualTier);
     final isLiquidGlass = tier == WindowSurfaceTier.liquidGlass;
@@ -685,6 +687,9 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
         ? 156.0
         : (isLiquidGlass ? 180.0 : 176.0);
     _syncNativeWidth(sidebarWidth);
+    final displayedTabs = isRestricted
+        ? widget.tabs.where((t) => t.label == 'Proxies').toList()
+        : widget.tabs;
 
     final innerContent = LayoutBuilder(
       builder: (context, constraints) {
@@ -728,7 +733,9 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
                   ),
                 ),
               ),
-              if (!widget.compact && widget.onOpenCommandPalette != null)
+              if (!isRestricted &&
+                  !widget.compact &&
+                  widget.onOpenCommandPalette != null)
                 Tooltip(
                   message: Platform.isMacOS
                       ? '${tl(context, 'Quick Actions')} (⌘K)'
@@ -773,8 +780,9 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (var i = 0; i < widget.tabs.length; i++)
-                  _buildNavItem(context, tokens, visualTier, i, widget.tabs[i]),
+                for (var i = 0; i < displayedTabs.length; i++)
+                  _buildNavItem(
+                      context, tokens, visualTier, i, displayedTabs[i]),
               ],
             ),
           ),
@@ -791,11 +799,12 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
               );
             },
           ),
-        // Simple / Advanced interface mode switcher
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 4, 10, 2),
-          child: _buildModePill(context, tokens, visualTier, advancedMode),
-        ),
+        // Simple / Advanced interface mode switcher (hidden for restricted users)
+        if (!isRestricted)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 2),
+            child: _buildModePill(context, tokens, visualTier, advancedMode),
+          ),
         // Bottom live interactive telemetry & mode capsule
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
@@ -805,12 +814,17 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
             visualTier,
             isStarted,
             showSparkline: showSparkline,
+            isRestricted: isRestricted,
           ),
         ),
         // 1-click footer utility bar: Check for Updates + Theme + Privacy eye
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-          child: _buildFooterUtilities(context, tokens),
+          child: _buildFooterUtilities(
+            context,
+            tokens,
+            isRestricted: isRestricted,
+          ),
         ),
       ],
         );
@@ -951,6 +965,7 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
     VisualEffectsTier visualTier,
     bool isStarted, {
     required bool showSparkline,
+    bool isRestricted = false,
   }) {
     final modeLabel = getModeLabel(_proxyMode);
 
@@ -966,10 +981,47 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 1-click interactive Proxy Mode switcher right inside the capsule.
-          Tooltip(
-            message: tr().proxyModeTooltip,
-            child: PopupMenuButton<ProxyMode>(
+          // Read-only managed mode chip for restricted standard users;
+          // 1-click interactive Proxy Mode switcher otherwise.
+          if (isRestricted)
+            Padding(
+              key: const Key('sidebar-mode-readonly-chip'),
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  LuxStatusPulseDot(
+                    key: const Key('sidebar-status-dot'),
+                    active: isStarted,
+                    animate: false,
+                    showGlow: visualTier.enableGlowShadows,
+                    activeColor: tokens.emerald,
+                    inactiveColor: tokens.textMuted,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      modeLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: tokens.textPrimary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  LuxIcon(
+                    LuxGlyph.lock,
+                    size: 10.5,
+                    color: tokens.textMuted,
+                  ),
+                ],
+              ),
+            )
+          else
+            Tooltip(
+              message: tr().proxyModeTooltip,
+              child: PopupMenuButton<ProxyMode>(
               key: const Key('sidebar-mode-switcher'),
               tooltip: '',
               enabled: !_savingSetting,
@@ -1172,14 +1224,19 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
     );
   }
 
-  Widget _buildFooterUtilities(BuildContext context, LuxTokens tokens) {
+  Widget _buildFooterUtilities(
+    BuildContext context,
+    LuxTokens tokens, {
+    bool isRestricted = false,
+  }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Row(
       children: [
-        // 1-click Version / Update pill
-        Expanded(
-          child: ValueListenableBuilder<UpdateState>(
+        // 1-click Version / Update pill (hidden for restricted standard users)
+        if (!isRestricted) ...[
+          Expanded(
+            child: ValueListenableBuilder<UpdateState>(
             valueListenable: updateStateNotifier,
             builder: (context, updateState, _) {
               final isDownloading = updateState.isDownloading;
@@ -1274,6 +1331,8 @@ class _AppSidebarState extends State<AppSidebar> with WindowListener {
           ),
         ),
         const SizedBox(width: 4),
+        ],
+        if (isRestricted) const Spacer(),
         // 1-click Theme toggle (Porcelain Light <-> Obsidian Dark)
         Tooltip(
           message: isDark

@@ -1,14 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lux/app.dart';
 import 'package:lux/const/const.dart';
 import 'package:lux/core/core_config.dart';
 import 'package:lux/error.dart';
 import 'package:lux/tr.dart';
+import 'package:lux/util/elevate.dart';
+import 'package:lux/util/install_handoff.dart';
 import 'package:lux/util/notifier.dart';
 import 'package:lux/util/telemetry.dart' as telem;
 import 'package:lux/util/utils.dart';
@@ -18,6 +20,22 @@ import 'package:window_manager/window_manager.dart';
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Enforce a single authoritative machine-wide install in release mode:
+  // - Windows: redirect stale AppData\Local\Programs\lux launches to Program Files.
+  // - macOS:   redirect duplicate .app bundles to /Applications/Lux.app when
+  //            Admin policy or %staff sudoers is configured, and remove any
+  //            duplicate per-user LaunchAgent when the global one exists.
+  if (await maybePerformInstallHandoff(
+    args,
+    isMacSudoersConfigured: () => isSudoersConfigured(),
+  )) {
+    exit(0);
+  }
+  if (Platform.isMacOS) {
+    unawaited(cleanupDuplicateMacOsLaunchAgent());
+  }
+  final effectiveArgs = stripInstallHandoffArgs(args);
 
   // Single-instance is enforced atomically before Flutter starts:
   // - Windows: Win32 kernel mutex in windows/runner/main.cpp
@@ -49,18 +67,15 @@ void main(List<String> args) async {
       // Transient localhost connection errors (e.g. while lux_core restarts or
       // is temporarily unreachable) are already handled by the watchdog — never
       // spam raw DioException/SocketException OS notification toasts.
-      final host = error.requestOptions.uri.host;
-      final isLocalCore =
-          host == '127.0.0.1' || host == 'localhost' || host == '::1' || host.isEmpty;
-      if (isLocalCore &&
-          (error.type == DioExceptionType.connectionError ||
-              error.type == DioExceptionType.connectionTimeout ||
-              error.type == DioExceptionType.receiveTimeout ||
-              error.type == DioExceptionType.sendTimeout)) {
+      if (isTransientCoreConnectionError(error)) {
         debugPrint('Suppressed transient core DioException toast: $error');
         return true;
       }
       notifier.show(extractErrorMessage(error));
+      return true;
+    }
+    if (isTransientCoreConnectionError(error)) {
+      debugPrint('Suppressed transient connection error toast: $error');
       return true;
     }
     notifier.show(extractErrorMessage(error));
@@ -71,7 +86,7 @@ void main(List<String> args) async {
   // Computed once here so it can be threaded into Home for the shared-computer
   // "prompt for credentials on login" feature as well as the show-window gate.
   final isLaunchFromStartUp = (Platform.isWindows || Platform.isMacOS) &&
-      args.contains(launchFromStartupArg);
+      effectiveArgs.contains(launchFromStartupArg);
   if (isLaunchFromStartUp) {
     WindowSurfaceBridge.setWindowVisible(false);
   }
@@ -131,7 +146,7 @@ void main(List<String> args) async {
       isLaunchFromStartUp: isLaunchFromStartUp,
     ));
   } catch (e) {
-    await notifier.show("$e");
+    await notifier.show(extractErrorMessage(e));
     exitApp();
   }
 }

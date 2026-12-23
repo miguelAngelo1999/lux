@@ -118,13 +118,15 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   }
 
   void _scheduleRetry() {
+    if (widget.coreManager.isExiting) return;
     _retry?.cancel();
     _retry = Timer(const Duration(seconds: 3), () {
-      if (mounted) _connect();
+      if (mounted && !widget.coreManager.isExiting) _connect();
     });
   }
 
   Future<void> _connect() async {
+    if (widget.coreManager.isExiting) return;
     try {
       final channel = await widget.coreManager.getConnectionsChannel();
       await channel.ready;

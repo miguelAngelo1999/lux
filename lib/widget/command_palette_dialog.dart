@@ -24,6 +24,9 @@ Future<void> showLuxCommandPalette(
   void Function(String proxyLabel)? onProxySelected,
 }) {
   final appState = Provider.of<AppStateModel>(context, listen: false);
+  if (appState.isRestrictedStandardUser) {
+    return Future<void>.value();
+  }
   final visualTier = appState.visualTier;
   final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -519,6 +522,9 @@ class _LuxCommandPaletteDialogState extends State<LuxCommandPaletteDialog> {
   Widget build(BuildContext context) {
     final tokens = LuxTokens.of(context);
     final state = context.watch<AppStateModel>();
+    if (state.isRestrictedStandardUser) {
+      return const SizedBox.shrink();
+    }
     final actions = _buildActions(context, state);
     _lastActions = actions;
     final clampedIdx =

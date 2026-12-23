@@ -22,6 +22,7 @@ import '../util/notifier.dart';
 import '../util/telemetry.dart' as telem;
 import '../util/utils.dart';
 import 'core_config.dart';
+import 'policy_config.dart';
 
 Future<int> findAvailablePort(int startPort, int endPort) async {
   for (int port = startPort; port <= endPort; port++) {
@@ -109,6 +110,8 @@ class CoreManager {
   bool get isStartingCore => _isStartingCore;
   bool _isStoppingCore = false;
   bool get isStoppingCore => _isStoppingCore;
+  bool _isExiting = false;
+  bool get isExiting => _isExiting;
 
   /// True only while an interactive Windows UAC prompt is actively expected
   /// during startup (never set on the zero-UAC `LuxCoreService` fast path).
@@ -357,10 +360,11 @@ class CoreManager {
   /// instead of waiting for an OS "back online" event that may never arrive
   /// (or the 20s watchdog safety net).
   void startPausedPoll() {
+    if (_isExiting) return;
     if (_pausedPollTimer?.isActive ?? false) return;
     _pausedPollTimer?.cancel();
     _pausedPollTimer = Timer.periodic(_offlineRecheckInterval, (t) async {
-      if (!pausedForNoNetwork || !userWantsRunning) {
+      if (_isExiting || !pausedForNoNetwork || !userWantsRunning) {
         t.cancel();
         if (identical(_pausedPollTimer, t)) _pausedPollTimer = null;
         return;
@@ -374,6 +378,7 @@ class CoreManager {
   }
 
   Future<void> _handleConfirmedDisconnect() async {
+    if (_isExiting) return;
     try {
       final connectivityResult = await _checkConnectivity();
       if (isOnlineConnectivity(connectivityResult)) {
@@ -434,7 +439,7 @@ class CoreManager {
   /// Attempts to resume Lux after connectivity returns, retrying up to 2 times
   /// while DHCP/routes settle.
   Future<void> triggerAutoResume() async {
-    if (_isResuming) return;
+    if (_isExiting || _isResuming) return;
     if (!pausedForNoNetwork || !userWantsRunning) return;
 
     _isResuming = true;
@@ -643,6 +648,78 @@ class CoreManager {
       appState.updateOsCompat(info);
     }
     return info;
+  }
+
+  /// Queries `GET /policy` on the Go core for machine-wide shared PC policy
+  /// status. If the core is unreachable (or an older core returns 404), falls
+  /// back to reading the local `policy.json` file plus [isCurrentUserOsAdmin].
+  Future<PolicyStatus> getPolicyStatus() async {
+    try {
+      final res = await dio.get(
+        '$baseHttpUrl/policy',
+        options: Options(
+          sendTimeout: const Duration(seconds: 2),
+          receiveTimeout: const Duration(seconds: 2),
+        ),
+      );
+      if (res.data is Map) {
+        final status =
+            PolicyStatus.fromJson(Map<String, dynamic>.from(res.data as Map));
+        appState.updatePolicyStatus(status);
+        return status;
+      }
+    } catch (_) {}
+
+    final localPolicy = await readLocalMachinePolicy();
+    if (localPolicy == null) {
+      appState.updatePolicyStatus(PolicyStatus.unmanaged);
+      return PolicyStatus.unmanaged;
+    }
+    final admin = await isCurrentUserOsAdmin();
+    final seedPresent = await File(machineSeedConfigPath()).exists();
+    final fallback = PolicyStatus(
+      managed: true,
+      isAdmin: admin,
+      isRestricted: localPolicy.restrictStandardUsers && !admin,
+      seedPresent: seedPresent,
+      policy: localPolicy,
+    );
+    appState.updatePolicyStatus(fallback);
+    return fallback;
+  }
+
+  /// Calls `POST /proxies/clear-credentials` on the Go core to wipe stored
+  /// `http`/`socks5` proxy passwords (and usernames when [clearUsername] is
+  /// true). Best-effort; returns `true` on HTTP 200.
+  Future<bool> clearHttpSocksCredentials({bool clearUsername = false}) async {
+    try {
+      final res = await dio.post(
+        '$baseHttpUrl/proxies/clear-credentials',
+        data: {'clearUsername': clearUsername},
+        options: Options(
+          sendTimeout: const Duration(seconds: 3),
+          receiveTimeout: const Duration(seconds: 5),
+        ),
+      );
+      return res.statusCode == 200;
+    } catch (e) {
+      appLog('POLICY', 'clearHttpSocksCredentials failed: $e');
+      return false;
+    }
+  }
+
+  /// Reads the full raw config map from the Go core (`GET /config`) for use
+  /// when building a credential-stripped `seed_config.json`.
+  Future<Map<String, dynamic>?> getRawConfig() async {
+    final res = await dio.get('$baseHttpUrl/config');
+    if (res.data is Map) {
+      final map = Map<String, dynamic>.from(res.data as Map);
+      if (map['config'] is Map) {
+        return Map<String, dynamic>.from(map['config'] as Map);
+      }
+      return map;
+    }
+    return null;
   }
 
   Future<void> stop() async {
@@ -864,6 +941,7 @@ class CoreManager {
         await coreProcess!.run(allowUnprivilegedMacOS: false);
         await ping();
         unawaited(_syncInitialCaEnv());
+        unawaited(getPolicyStatus());
         await refreshOsCompat();
         coreGeneration.value++;
         onReady();
@@ -1750,6 +1828,9 @@ class CoreManager {
   }
 
   Future<void> exitCore() async {
+    _isExiting = true;
+    cancelNetworkTimers();
+    _resetChannels();
     if (_isWindows) {
       try {
         await dio.post(
@@ -1774,6 +1855,9 @@ class CoreManager {
   }
 
   Future<void> safeExit() async {
+    _isExiting = true;
+    cancelNetworkTimers();
+    _resetChannels();
     try {
       await dio.post(
         '$baseHttpUrl/manager/exit',
@@ -2272,6 +2356,15 @@ class CoreManager {
             revertModeOnCancel: _wireToProxyMode(prevMode),
             restartTunnelOnRevert: true,
           );
+        } else if (_isMacOS &&
+            appState.macosLimitedMode &&
+            setting.mode != ProxyMode.system &&
+            coreProcess != null) {
+          final elevated = await enableMacosFullMode();
+          if (!elevated) {
+            // Re-ensure system mode persisted if user cancelled elevation.
+            return;
+          }
         }
         await start();
       } else if (_isWindows &&
@@ -2285,6 +2378,11 @@ class CoreManager {
           revertModeOnCancel: _wireToProxyMode(prevMode),
           restartTunnelOnRevert: false,
         );
+      } else if (_isMacOS &&
+          appState.macosLimitedMode &&
+          setting.mode != ProxyMode.system &&
+          coreProcess != null) {
+        await enableMacosFullMode();
       }
       coreGeneration.value++;
     }

@@ -22,6 +22,9 @@ Future<void> initSystemTray({
   String? appVersion,
   String? languageCode,
   String? pendingUpdateVersion,
+  bool isRestricted = false,
+  bool allowProxySwitching = true,
+  bool lockQuit = false,
 }) async {
   final version = await _resolveTrayVersion(appVersion);
   final lang = resolveLanguageCode(languageCode ?? await readLocale());
@@ -41,7 +44,9 @@ Future<void> initSystemTray({
 
   // Build quick edit submenu (shows username for each proxy)
   final editItems = proxies
-      .where((p) => p.type != 'direct')
+      .where((p) =>
+          p.type != 'direct' &&
+          (!isRestricted || p.type == 'http' || p.type == 'socks5'))
       .map((p) => MenuItem(
             key: 'proxy_edit_${p.id}',
             label: p.name,
@@ -62,8 +67,8 @@ Future<void> initSystemTray({
     MenuItem.separator(),
   ];
 
-  // Proxy switcher
-  if (proxyItems.isNotEmpty) {
+  // Proxy switcher (hidden when restricted admin policy forbids switching)
+  if (proxyItems.isNotEmpty && (!isRestricted || allowProxySwitching)) {
     items.add(MenuItem.submenu(
       label: t('Switch Profile'),
       submenu: Menu(items: proxyItems),
@@ -79,7 +84,9 @@ Future<void> initSystemTray({
   }
 
   final hasPendingUpdate =
-      pendingUpdateVersion != null && pendingUpdateVersion.isNotEmpty;
+      !isRestricted &&
+      pendingUpdateVersion != null &&
+      pendingUpdateVersion.isNotEmpty;
   final updateMenuLabel = hasPendingUpdate
       ? '⬇ ${t('Update available')} (v$pendingUpdateVersion)'
       : t('Check for Updates…');
@@ -87,9 +94,11 @@ Future<void> initSystemTray({
   items.addAll([
     MenuItem.separator(),
     MenuItem(key: 'open_dashboard', label: tr().trayDashboardLabel),
-    MenuItem(key: 'check_updates', label: updateMenuLabel),
-    MenuItem.separator(),
-    MenuItem(key: 'exit_app', label: tr().exit),
+    if (!isRestricted) MenuItem(key: 'check_updates', label: updateMenuLabel),
+    if (!lockQuit) ...[
+      MenuItem.separator(),
+      MenuItem(key: 'exit_app', label: tr().exit),
+    ],
   ]);
 
   await trayManager.setContextMenu(Menu(items: items));

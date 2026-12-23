@@ -6,12 +6,15 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:version/version.dart';
 
 import '../const/const.dart';
 import '../core/core_config.dart';
+import '../model/app.dart';
 import 'app_log.dart';
+import 'elevate.dart';
 import 'telemetry.dart' as telem;
 
 /// Result of an update check.
@@ -660,6 +663,15 @@ Future<void> startUpdate(
   UpdateInfo info, {
   bool showDialog = false,
 }) async {
+  // Never allow restricted standard users on a managed shared PC to trigger updates.
+  try {
+    final appState = Provider.of<AppStateModel>(context, listen: false);
+    if (appState.isRestrictedStandardUser) {
+      appLog('UPDATE', 'blocked update attempt for restricted standard user');
+      return;
+    }
+  } catch (_) {}
+
   if (updateStateNotifier.value.isDownloading) {
     if (showDialog && context.mounted) {
       showUpdateProgressDialog(context, info);
@@ -1317,23 +1329,38 @@ Future<void> downloadAndInstall(
         } catch (_) {}
       }
 
-      // ── Elevation setup (root needed, uses existing NOPASSWD) ────────────
-      // Set up lux_core_real setuid + sudoers — uses the existing helper script
-      const helperDir = '/Library/PrivilegedHelperTools/com.github.igoogolx.lux';
-      final elevScript = File('$helperDir/lux_updater.sh');
-
-      // Write a minimal elevation-only script (no install, no relaunch)
+      // ── Elevation setup (root needed via OS admin prompt) ──────────────────
+      // Write a unique temp script and invoke via osascript with administrator
+      // privileges instead of relying on a user-writable lux_updater.sh sudoers rule.
+      final elevTempDir = Directory.systemTemp.createTempSync('lux_upd_elev_');
+      final elevScript = File('${elevTempDir.path}/lux_elevate.sh');
       final elevScriptContent = _buildElevationScript();
       try {
         await elevScript.writeAsString(elevScriptContent);
         await Process.run('chmod', ['+x', elevScript.path]);
-        appLog('UPDATE', 'elevation script written, running via sudo -n');
-        await Process.run('sudo', ['-n', '/bin/bash', elevScript.path],
-            runInShell: false);
-        appLog('UPDATE', 'elevation setup complete');
+        final shellQuotedPath =
+            "'${elevScript.path.replaceAll("'", r"'\''")}'";
+        final escapedShellCommand = 'bash $shellQuotedPath'
+            .replaceAll(r'\', r'\\')
+            .replaceAll('"', r'\"');
+        final appleScript =
+            'do shell script "$escapedShellCommand" with prompt "Lux needs administrator privileges to finish updating." with administrator privileges';
+        appLog('UPDATE', 'running post-update elevation script via osascript');
+        final elevRes = await Process.run(
+          '/usr/bin/osascript',
+          ['-e', appleScript],
+          runInShell: false,
+        );
+        appLog('UPDATE', 'elevation setup exited ${elevRes.exitCode}');
       } catch (e) {
         appLog('UPDATE', 'elevation setup failed (non-fatal): $e');
         // Non-fatal — lux_core will prompt for elevation on next start
+      } finally {
+        try {
+          if (await elevTempDir.exists()) {
+            await elevTempDir.delete(recursive: true);
+          }
+        } catch (_) {}
       }
 
       // ── Relaunch from user GUI session ────────────────────────────────────
@@ -1351,13 +1378,13 @@ Future<void> downloadAndInstall(
         '  kill -0 $myPid 2>/dev/null || break\n'
         '  sleep 0.5\n'
         'done\n'
-        '# Kill ALL remaining Lux app processes — prevents double-instance after update.\n'
+        '# Kill ALL remaining Lux app processes owned by this user — prevents double-instance after update.\n'
         '# The macOS app shell can linger briefly after the Dart process exits.\n'
-        'pkill -x Lux 2>/dev/null || true\n'
+        'pkill -u "\$(id -u)" -x Lux 2>/dev/null || true\n'
         'sudo -n pkill -9 -f lux_core_real 2>/dev/null || true\n'
-        '# Wait for all Lux processes to fully die before opening new instance\n'
+        '# Wait for all Lux processes owned by this user to fully die before opening new instance\n'
         'for i in \$(seq 1 20); do\n'
-        '  pgrep -x Lux > /dev/null 2>&1 || break\n'
+        '  pgrep -u "\$(id -u)" -x Lux > /dev/null 2>&1 || break\n'
         '  sleep 0.3\n'
         'done\n'
         'sleep 0.5\n'
@@ -1389,7 +1416,7 @@ Future<void> downloadAndInstall(
       appLog('UPDATE', 'writing detached Windows updater script');
 
       final scriptPath = '${file.parent.path}\\lux_updater.bat';
-      final script = _buildWindowsUpdaterScript(file.path);
+      final script = buildWindowsUpdaterScript(file.path);
       await File(scriptPath).writeAsString(script);
 
       // Launch the bat via a VBScript shim. This is the ONLY Windows mechanism
@@ -1458,20 +1485,74 @@ Future<void> downloadAndInstall(
 
 // ── Windows updater script ────────────────────────────────────────────────────
 
+/// Determines the Inno Setup scope flag (`/ALLUSERS` vs `/CURRENTUSER`) for an
+/// in-app Windows update based on where Lux is currently installed.
+///
+/// - Under `Program Files` or `Program Files (x86)` → `'/ALLUSERS'` so an Admin
+///   update replaces the single shared copy for every user and never creates a
+///   duplicate copy in Admin's `%LOCALAPPDATA%\Programs\lux`.
+/// - Under `AppData\Local` → `'/CURRENTUSER'`.
+/// - Otherwise returns `null`.
+String? resolveWindowsInstallerScopeFlag(
+  String executableOrDirPath, {
+  Map<String, String>? environment,
+}) {
+  String norm(String raw) {
+    var s = raw.trim().replaceAll('/', '\\').toLowerCase();
+    while (s.length > 3 && s.endsWith('\\')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s;
+  }
+
+  final p = norm(executableOrDirPath);
+  final env = environment ?? Platform.environment;
+  final pf = env['ProgramFiles'] ?? env['PROGRAMFILES'] ?? '';
+  final pf86 = env['ProgramFiles(x86)'] ?? env['PROGRAMFILES(X86)'] ?? '';
+  final normPf = pf.trim().isNotEmpty ? norm(pf) : '';
+  final normPf86 = pf86.trim().isNotEmpty ? norm(pf86) : '';
+
+  final inProgramFiles = p.contains(r'\program files\') ||
+      p.endsWith(r'\program files') ||
+      p.contains(r'\program files (x86)\') ||
+      p.endsWith(r'\program files (x86)') ||
+      (normPf.isNotEmpty && (p == normPf || p.startsWith('$normPf\\'))) ||
+      (normPf86.isNotEmpty && (p == normPf86 || p.startsWith('$normPf86\\')));
+  if (inProgramFiles) {
+    return '/ALLUSERS';
+  }
+  if (p.contains(r'\appdata\local\') || p.endsWith(r'\appdata\local')) {
+    return '/CURRENTUSER';
+  }
+  return null;
+}
+
 /// Builds a standalone Windows batch file that runs OUTSIDE the Lux process.
 /// Flow: Lux writes script → launches detached → Lux exits →
 ///       script waits → stops lux_core → runs installer elevated (UAC) →
 ///       installer's ssPostInstall does schtasks /run to relaunch Lux.
-String _buildWindowsUpdaterScript(String installerPath, {String? installDir}) {
+@visibleForTesting
+String buildWindowsUpdaterScript(
+  String installerPath, {
+  String? installDir,
+  String? executablePath,
+  Map<String, String>? environment,
+}) {
   // Escape backslashes for the batch file
   final escaped = installerPath.replaceAll('/', '\\');
   // Single-quoted for PowerShell inside batch (avoids double-quote nesting issues)
   final psEscaped = escaped.replaceAll("'", "''");
 
+  final resolvedExe = executablePath ?? Platform.resolvedExecutable;
   // Determine current installation directory from running process if not provided
-  final targetDir = installDir ??
-      File(Platform.resolvedExecutable).parent.path.replaceAll('/', '\\');
+  final targetDir = (installDir ?? File(resolvedExe).parent.path)
+      .replaceAll('/', '\\');
   final psTargetDir = targetDir.replaceAll("'", "''");
+  final scopeFlag = resolveWindowsInstallerScopeFlag(
+    executablePath ?? targetDir,
+    environment: environment,
+  );
+  final scopeArgPrefix = scopeFlag != null ? "'$scopeFlag'," : '';
 
   return '@echo off\r\n'
       'echo Lux updater started at %date% %time% > "%TEMP%\\lux_updater.log"\r\n'
@@ -1537,7 +1618,7 @@ String _buildWindowsUpdaterScript(String installerPath, {String? installDir}) {
       'echo Running installer: $escaped >> "%TEMP%\\lux_updater.log"\r\n'
       'powershell -NonInteractive -WindowStyle Hidden -Command '
       '"\$p = Start-Process -FilePath \'$psEscaped\' '
-      '-ArgumentList \'/VERYSILENT\',\'/SUPPRESSMSGBOXES\',\'/NORESTART\',\\"/DIR=$psTargetDir\\",\\"/LOG=\$env:TEMP\\lux_setup.log\\" '
+      '-ArgumentList $scopeArgPrefix\'/VERYSILENT\',\'/SUPPRESSMSGBOXES\',\'/NORESTART\',\\"/DIR=$psTargetDir\\",\\"/LOG=\$env:TEMP\\lux_setup.log\\" '
       '-Verb RunAs -Wait -PassThru; exit \$p.ExitCode"\r\n'
       'echo Installer exited with code %errorlevel% >> "%TEMP%\\lux_updater.log"\r\n'
       '\r\n'
@@ -1560,58 +1641,59 @@ String _buildWindowsUpdaterScript(String installerPath, {String? installDir}) {
 /// setuid root + NOPASSWD sudoers. No install, no relaunch — just elevation.
 /// The install itself is now done in-process by Flutter as the user.
 String _buildElevationScript() {
-  return r"""
-#!/bin/bash
+  final sudoersBody = buildSudoersContent(canonicalRealCorePath).trimRight();
+  return '''#!/bin/bash
 exec >> /tmp/lux_elevation.log 2>&1
-echo "Elevation setup started at $(date)"
+echo "Elevation setup started at \$(date)"
 
 DEST="/Applications/Lux.app"
-BIN="$DEST/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/bin/lux_core"
-REAL="${BIN}_real"
+BIN="\$DEST/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/bin/lux_core"
+REAL="\${BIN}_real"
 HELPER_DIR="/Library/PrivilegedHelperTools/com.github.igoogolx.lux"
-USER_NAME=$(stat -f '%Su' /dev/console 2>/dev/null || echo "$SUDO_USER")
+USER_NAME=\$(stat -f '%Su' /dev/console 2>/dev/null || echo "\$SUDO_USER")
 
 # Clear quarantine first — without this, mv/chmod fail on downloaded apps.
-xattr -cr "$DEST" 2>/dev/null || true
+xattr -cr "\$DEST" 2>/dev/null || true
 
 # After an update, lux_core is a fresh binary (not the wrapper script).
 # _real may still exist from the previous install. Handle all states:
 #   A) lux_core is wrapper, _real is binary — already set up, just fix perms
 #   B) lux_core is binary, _real exists (old) — replace _real, create wrapper
 #   C) lux_core is binary, _real absent — fresh install, move + create wrapper
-if grep -q "exec sudo" "$BIN" 2>/dev/null; then
+if grep -q "exec sudo" "\$BIN" 2>/dev/null; then
   echo "State A: wrapper already in place"
 else
   echo "State B/C: lux_core is a binary, setting up wrapper"
   # Remove stale _real if it exists (from previous version)
-  rm -f "$REAL"
-  mv "$BIN" "$REAL"
-  printf '#!/bin/bash\nexec sudo "%s" "$@"\n' "$REAL" > "$BIN"
-  chmod 755 "$BIN"
-fi
-
-# Ensure _real has correct ownership and setuid regardless of state
-if [ -f "$REAL" ]; then
-  chown root:wheel "$REAL"
-  chmod 4755 "$REAL"
+  rm -f "\$REAL"
+  mv "\$BIN" "\$REAL"
+  printf '#!/bin/bash\\nexec sudo "%s" "\\\$@"\\n' "\$REAL" > "\$BIN"
+  chmod 755 "\$BIN"
 fi
 
 # Give /Applications/Lux.app back to the user so future updates don't need sudo.
-# But lux_core_real must stay root:wheel+setuid.
-chown -R "$USER_NAME":staff "$DEST" 2>/dev/null || true
-chown root:wheel "$REAL" 2>/dev/null || true
-chmod 4755 "$REAL" 2>/dev/null || true
+# Restore root:wheel ownership on BOTH lux_core wrapper and lux_core_real immediately after.
+chown -R "\$USER_NAME":staff "\$DEST" 2>/dev/null || true
+if [ -f "\$BIN" ]; then
+  chown root:wheel "\$BIN" 2>/dev/null || true
+  chmod 755 "\$BIN" 2>/dev/null || true
+fi
+if [ -f "\$REAL" ]; then
+  chown root:wheel "\$REAL" 2>/dev/null || true
+  chmod 4755 "\$REAL" 2>/dev/null || true
+fi
 
-# Update sudoers
-if [ -n "$USER_NAME" ] && [ -f "$REAL" ]; then
-  mkdir -p "$HELPER_DIR"
-  {
-    echo "$USER_NAME ALL=(root) NOPASSWD: $REAL *"
-    echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_proxy_apply.sh *"
-    echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_proxy_clear.sh"
-    echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_cert_install.sh"
-    echo "$USER_NAME ALL=(root) NOPASSWD: /bin/bash $HELPER_DIR/lux_updater.sh"
-  } > /etc/sudoers.d/lux_core
+# Ensure helper dir is root-owned (never user-writable)
+mkdir -p "\$HELPER_DIR"
+chown root:wheel "\$HELPER_DIR" 2>/dev/null || true
+chmod 755 "\$HELPER_DIR" 2>/dev/null || true
+
+# Update sudoers with %staff rule pinned ONLY to canonical lux_core_real
+if [ -f "\$REAL" ]; then
+  cat > /etc/sudoers.d/lux_core << 'SUDOERS'
+$sudoersBody
+SUDOERS
+  chown root:wheel /etc/sudoers.d/lux_core
   chmod 0440 /etc/sudoers.d/lux_core
   if ! visudo -c -f /etc/sudoers.d/lux_core 2>/dev/null; then
     echo "ERROR: sudoers validation failed, removing entry"
@@ -1619,7 +1701,7 @@ if [ -n "$USER_NAME" ] && [ -f "$REAL" ]; then
   fi
 fi
 
-echo "Elevation setup complete at $(date)"
-""";
+echo "Elevation setup complete at \$(date)"
+''';
 }
 

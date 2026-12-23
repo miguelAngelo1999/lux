@@ -37,9 +37,13 @@ class _CoreRunErrorHandlerState extends State<CoreRunErrorHandler> {
   void initState() {
     super.initState();
     if (Platform.isMacOS) {
-      getFileOwner(corePath).then((owner) {
+      Future.wait<bool>([
+        File('${corePath}_real').exists(),
+        isSudoersConfigured('${corePath}_real'),
+      ]).then((results) {
+        if (!mounted) return;
         setState(() {
-          isElevated = owner == "root";
+          isElevated = results[0] && results[1];
         });
       });
     }
@@ -155,9 +159,10 @@ class _CoreRunErrorHandlerState extends State<CoreRunErrorHandler> {
                       'Resources/flutter_assets/assets/bin/lux_core" && '
                       r'REAL="${BIN}_real" && sudo mv "$BIN" "$REAL" && '
                       r'''printf '#!/bin/bash\nexec sudo "%s" "$@"\n' "$REAL" | '''
-                      r'sudo tee "$BIN" > /dev/null && sudo chmod 755 "$BIN" && '
+                      r'sudo tee "$BIN" > /dev/null && sudo chown root:wheel "$BIN" && '
+                      r'sudo chmod 755 "$BIN" && '
                       r'sudo chown root:wheel "$REAL" && sudo chmod 4755 "$REAL" && '
-                      r'''echo "$(whoami) ALL=(root) NOPASSWD: $REAL *" | '''
+                      r'''echo "%staff ALL=(root) NOPASSWD: $REAL *" | '''
                       r'sudo tee /etc/sudoers.d/lux_core > /dev/null && '
                       'sudo chmod 0440 /etc/sudoers.d/lux_core',
                       style: const TextStyle(

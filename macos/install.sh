@@ -78,26 +78,24 @@ fi
 
 # Write wrapper script
 printf '#!/bin/bash\nexec sudo "%s" "$@"\n' "$REAL" | sudo tee "$BIN" > /dev/null
+sudo chown root:wheel "$BIN"
 sudo chmod 755 "$BIN"
 sudo chown root:wheel "$REAL"
 # 4755 (not 770): staff users invoke this via sudo, and `other` needs
 # read+execute because the invoking account is in staff, not wheel.
 sudo chmod 4755 "$REAL"
 
-# Create helper tools directory
+# Create helper tools directory (root-owned — never user-writable)
 sudo mkdir -p /Library/PrivilegedHelperTools/com.github.igoogolx.lux
-sudo chown "$USER_NAME":staff /Library/PrivilegedHelperTools/com.github.igoogolx.lux
+sudo chown root:wheel /Library/PrivilegedHelperTools/com.github.igoogolx.lux
 sudo chmod 755 /Library/PrivilegedHelperTools/com.github.igoogolx.lux
 
 # Sudoers entry for passwordless sudo, scoped to the staff group so every local
 # human account (Admin and Standard) is covered by this one-time setup instead
 # of only the installing user. Every local macOS user is in group staff (GID
-# 20); system daemons are not.
-SUDOERS_CONTENT="%staff ALL=(root) NOPASSWD: $REAL *
-%staff ALL=(root) NOPASSWD: /bin/bash /Library/PrivilegedHelperTools/com.github.igoogolx.lux/lux_proxy_apply.sh *
-%staff ALL=(root) NOPASSWD: /bin/bash /Library/PrivilegedHelperTools/com.github.igoogolx.lux/lux_proxy_clear.sh
-%staff ALL=(root) NOPASSWD: /bin/bash /Library/PrivilegedHelperTools/com.github.igoogolx.lux/lux_cert_install.sh
-%staff ALL=(root) NOPASSWD: /bin/bash /Library/PrivilegedHelperTools/com.github.igoogolx.lux/lux_updater.sh"
+# 20); system daemons are not. Only the exact root-owned lux_core_real binary
+# is permitted — no /bin/bash helper scripts.
+SUDOERS_CONTENT="%staff ALL=(root) NOPASSWD: $REAL *"
 
 echo "$SUDOERS_CONTENT" | sudo tee /etc/sudoers.d/lux_core > /dev/null
 sudo chmod 0440 /etc/sudoers.d/lux_core

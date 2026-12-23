@@ -15,6 +15,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'package:lux/util/t_text.dart';
 import 'package:lux/util/app_log.dart';
+import 'package:lux/util/rule_labels.dart';
 import 'package:lux/util/visual_performance.dart';
 import 'package:lux/util/window_surface.dart';
 
@@ -57,13 +58,18 @@ class _State extends State<AppHeaderBar> with WindowListener {
   bool isMaximized = false;
 
   void _syncStatusPollTimer() {
-    if (_isWindowHidden || runtimeStatusChannel != null) {
+    if (_isWindowHidden ||
+        runtimeStatusChannel != null ||
+        widget.coreManager.isExiting) {
       _statusPollTimer?.cancel();
       _statusPollTimer = null;
       return;
     }
     _statusPollTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!mounted || _isWindowHidden || runtimeStatusChannel != null) {
+      if (!mounted ||
+          _isWindowHidden ||
+          runtimeStatusChannel != null ||
+          widget.coreManager.isExiting) {
         _syncStatusPollTimer();
         return;
       }
@@ -185,20 +191,10 @@ class _State extends State<AppHeaderBar> with WindowListener {
     }
   }
 
-  String getRuleLabel(String name) {
-    switch (name) {
-      case "proxy_all":
-        return tr().proxyAllRuleLabel;
-      case "custom_rules":
-        return tl(context, 'Custom Rules');
-      case "bypass_all":
-        return tr().bypassAllRuleLabel;
-      case "bypass_except_proxy":
-        return tl(context, 'Bypass (keep proxy rules)');
-      default:
-        return name;
-    }
-  }
+  String getRuleLabel(String name) => formatRuleDisplayName(
+        name,
+        translate: (key) => tl(context, key),
+      );
 
   // One-line description shown under each mode in the chooser so it's obvious
   // what each does without trial and error.
@@ -394,6 +390,8 @@ class _State extends State<AppHeaderBar> with WindowListener {
         context.select<AppStateModel, bool>((model) => model.isStarted);
     final advancedMode =
         context.select<AppStateModel, bool>((model) => model.advancedMode);
+    final isRestricted = context
+        .select<AppStateModel, bool>((model) => model.isRestrictedStandardUser);
     final visualTier = context.select<AppStateModel, VisualEffectsTier>(
       (model) => model.visualTier,
     );
@@ -423,7 +421,7 @@ class _State extends State<AppHeaderBar> with WindowListener {
 
           return Row(
             children: [
-              if (advancedMode)
+              if (advancedMode && !isRestricted)
                 ModeFanButton(
                   modes: ruleList.rules,
                   selected: ruleList.selectedId,
@@ -436,50 +434,52 @@ class _State extends State<AppHeaderBar> with WindowListener {
                   onSelected: (id) => handleSelectRule(id),
                 ),
               const Spacer(),
-              // Quiet hairline "+ Add Proxy" capsule (collapses to "+" icon when narrow).
-              Tooltip(
-                message: tr().addProxyTip,
-                child: InkWell(
-                  key: const Key('header-add-proxy-button'),
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: _handleAdd,
-                  child: Container(
-                    height: 30,
-                    width: showAddLabel ? null : 30,
-                    padding: showAddLabel
-                        ? const EdgeInsets.symmetric(horizontal: 10)
-                        : EdgeInsets.zero,
-                    decoration: BoxDecoration(
-                      color: tokens.cardBg,
-                      borderRadius: BorderRadius.circular(8),
-                      border:
-                          Border.all(color: tokens.hairlineStrong, width: 0.75),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        LuxIcon(LuxGlyph.plus,
-                            size: 13, color: tokens.textSecondary),
-                        if (showAddLabel) ...[
-                          const SizedBox(width: 6),
-                          TText(
-                            'Add Proxy',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w400,
-                              color: tokens.textPrimary,
+              // Quiet hairline "+ Add Proxy" capsule (hidden when restricted).
+              if (!isRestricted) ...[
+                Tooltip(
+                  message: tr().addProxyTip,
+                  child: InkWell(
+                    key: const Key('header-add-proxy-button'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _handleAdd,
+                    child: Container(
+                      height: 30,
+                      width: showAddLabel ? null : 30,
+                      padding: showAddLabel
+                          ? const EdgeInsets.symmetric(horizontal: 10)
+                          : EdgeInsets.zero,
+                      decoration: BoxDecoration(
+                        color: tokens.cardBg,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: tokens.hairlineStrong, width: 0.75),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          LuxIcon(LuxGlyph.plus,
+                              size: 13, color: tokens.textSecondary),
+                          if (showAddLabel) ...[
+                            const SizedBox(width: 6),
+                            TText(
+                              'Add Proxy',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w400,
+                                color: tokens.textPrimary,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Container(width: 0.75, height: 18, color: tokens.hairline),
-              const SizedBox(width: 10),
+                const SizedBox(width: 10),
+                Container(width: 0.75, height: 18, color: tokens.hairline),
+                const SizedBox(width: 10),
+              ],
               if (showStatusLabel) ...[
                 TText(
                   switchValue ? 'Connected' : 'Disconnected',

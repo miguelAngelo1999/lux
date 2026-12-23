@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:lux/core/policy_config.dart';
 import 'package:lux/util/visual_performance.dart';
 import 'package:lux/util/window_surface.dart';
 
@@ -235,6 +236,25 @@ class AppStateModel extends ChangeNotifier {
 
   void dismissOsCompatBanner() {
     osCompatBannerDismissed = true;
+  }
+
+  // Machine-wide Community / Shared PC policy status reported by `GET /policy`
+  // (or derived locally before core startup). Defaults to unmanaged so existing
+  // single-user installs see zero behavioral change.
+  PolicyStatus _policyStatus = PolicyStatus.unmanaged;
+  PolicyStatus get policyStatus => _policyStatus;
+  bool get isRestrictedStandardUser => _policyStatus.isRestricted;
+  bool get isPolicyManaged => _policyStatus.managed;
+  bool get isAdminAccount => _policyStatus.isAdmin;
+  bool get allowProxySwitching =>
+      !isRestrictedStandardUser || _policyStatus.policy.allowProxySwitching;
+  bool get isQuitLocked =>
+      isRestrictedStandardUser && _policyStatus.policy.lockQuit;
+
+  void updatePolicyStatus(PolicyStatus status) {
+    if (_policyStatus == status) return;
+    _policyStatus = status;
+    notifyListeners();
   }
 
   Locale get locale => _locale;

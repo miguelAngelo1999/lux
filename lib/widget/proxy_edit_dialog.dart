@@ -56,6 +56,12 @@ class ProxyEditDialog extends StatefulWidget {
   /// up. Awaited inside _save().
   final Future<void> Function()? reconnectAfterSave;
 
+  /// When true (restricted standard users on a shared/community PC), the dialog
+  /// displays a read-only proxy summary (name + host:port) and ONLY Username +
+  /// Password inputs with Save/Cancel — hiding server, port, type, name, PAC,
+  /// password mode, and lock controls.
+  final bool credentialsOnly;
+
   const ProxyEditDialog({
     super.key,
     required this.coreManager,
@@ -64,6 +70,7 @@ class ProxyEditDialog extends StatefulWidget {
     this.focusPasswordForReauth = false,
     this.clearUsernameForReauth = false,
     this.reconnectAfterSave,
+    this.credentialsOnly = false,
   });
 
   @override
@@ -165,37 +172,54 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
     setState(() => _isLoading = true);
 
     try {
-      final normalizedPac = normalizePacUrl(_pacUrl);
-      final proxyData = <String, dynamic>{
-        'name': _name.trim(),
-        'server': _server.trim(),
-        'port': _port,
-        'username': _username.trim(),
-        'type': _type,
-        'passwordMode': _passwordMode,
-        if (normalizedPac.isNotEmpty) 'pacUrl': normalizedPac,
-      };
-
-      // Only send the password when the user actually typed a new one. If they
-      // left an existing proxy's password untouched (not retyping), omit it so
-      // the stored value is preserved.
-      if (_retyping) {
-        proxyData['password'] = _passwordCtrl.text;
-      } else if (isEditing) {
-        proxyData['password'] = widget.initialValue!.password ?? '';
-      } else {
-        proxyData['password'] = '';
-      }
-
-      if (_passwordMode == 'timed') {
-        proxyData['passwordTTLMinutes'] = _passwordTTLMinutes;
-      }
-
-      if (isEditing) {
+      final Map<String, dynamic> proxyData;
+      if (widget.credentialsOnly && isEditing) {
+        // Restricted mode: preserve every existing field untouched and only
+        // update username + password.
+        proxyData = Map<String, dynamic>.from(widget.initialValue!.raw);
+        proxyData['username'] = _username.trim();
+        if (_retyping) {
+          proxyData['password'] = _passwordCtrl.text;
+          if (_passwordCtrl.text.isNotEmpty) {
+            proxyData.remove('passwordLocked');
+          }
+        }
         proxyData['id'] = widget.initialValue!.id;
         await widget.coreManager.updateProxy(widget.initialValue!.id, proxyData);
       } else {
-        await widget.coreManager.addProxy(proxyData);
+        final normalizedPac = normalizePacUrl(_pacUrl);
+        proxyData = <String, dynamic>{
+          'name': _name.trim(),
+          'server': _server.trim(),
+          'port': _port,
+          'username': _username.trim(),
+          'type': _type,
+          'passwordMode': _passwordMode,
+          if (normalizedPac.isNotEmpty) 'pacUrl': normalizedPac,
+        };
+
+        // Only send the password when the user actually typed a new one. If they
+        // left an existing proxy's password untouched (not retyping), omit it so
+        // the stored value is preserved.
+        if (_retyping) {
+          proxyData['password'] = _passwordCtrl.text;
+        } else if (isEditing) {
+          proxyData['password'] = widget.initialValue!.password ?? '';
+        } else {
+          proxyData['password'] = '';
+        }
+
+        if (_passwordMode == 'timed') {
+          proxyData['passwordTTLMinutes'] = _passwordTTLMinutes;
+        }
+
+        if (isEditing) {
+          proxyData['id'] = widget.initialValue!.id;
+          await widget.coreManager
+              .updateProxy(widget.initialValue!.id, proxyData);
+        } else {
+          await widget.coreManager.addProxy(proxyData);
+        }
       }
 
       // Reconnect (restart the core) BEFORE closing, so a failure keeps the
@@ -329,7 +353,9 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  isEditing ? 'Edit Proxy' : 'Create Proxy',
+                  widget.credentialsOnly
+                      ? tl(context, 'Proxy Credentials')
+                      : (isEditing ? 'Edit Proxy' : 'Create Proxy'),
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 if (widget.focusPasswordForReauth) ...[
@@ -359,7 +385,64 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
                   child: SingleChildScrollView(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (widget.credentialsOnly) ...[
+                          Container(
+                            key: const Key('proxy-edit-credentials-summary'),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest
+                                  .withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: Theme.of(context).dividerColor,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _name.isNotEmpty
+                                      ? _name
+                                      : (_server.isNotEmpty
+                                          ? '$_server:$_port'
+                                          : tl(context, 'Proxy')),
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                if (_server.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '$_server:$_port',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.color,
+                                      fontFamily: 'monospace',
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            key: const Key('proxy-edit-username-field'),
+                            initialValue: _username,
+                            decoration: InputDecoration(
+                                labelText: tl(context, 'Username')),
+                            onSaved: (v) => _username = (v ?? '').trim(),
+                          ),
+                          const SizedBox(height: 12),
+                          _buildPasswordField(),
+                        ] else ...[
                         DropdownButtonFormField<String>(
                           value: _type,
                           decoration: InputDecoration(labelText: tl(context, 'Type')),
@@ -495,6 +578,7 @@ class _ProxyEditDialogState extends State<ProxyEditDialog> {
                             },
                             onSaved: (v) => _passwordTTLMinutes = int.tryParse(v ?? '') ?? 60,
                           ),
+                        ],
                         ],
                       ],
                     ),

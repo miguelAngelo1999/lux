@@ -112,6 +112,10 @@ class _DashboardState extends State<Dashboard> with WindowListener {
     AppSidebarTab(glyph: LuxGlyph.settings, label: 'Settings'),
   ];
 
+  static const _restrictedTabs = [
+    AppSidebarTab(glyph: LuxGlyph.proxies, label: 'Proxies'),
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -151,6 +155,11 @@ class _DashboardState extends State<Dashboard> with WindowListener {
   /// Deduped per released version so each new version alerts the user once via
   /// OS notification + in-app notice without nagging on repeated checks.
   Future<void> _runUpdateCheck({bool isPeriodic = false}) async {
+    if (mounted) {
+      final restricted = Provider.of<AppStateModel>(context, listen: false)
+          .isRestrictedStandardUser;
+      if (restricted) return;
+    }
     if (_updateCheckInFlight) return;
     _updateCheckInFlight = true;
     try {
@@ -223,9 +232,12 @@ class _DashboardState extends State<Dashboard> with WindowListener {
   }
 
   void _selectTab(int index, {String? settingsFilter}) {
+    final restricted = Provider.of<AppStateModel>(context, listen: false)
+        .isRestrictedStandardUser;
+    final targetIndex = restricted ? 0 : index;
     setState(() {
-      _selectedTab = index;
-      if (index == 4) {
+      _selectedTab = targetIndex;
+      if (targetIndex == 4) {
         _settingsInitialFilter = settingsFilter;
       } else {
         _settingsInitialFilter = null;
@@ -234,6 +246,9 @@ class _DashboardState extends State<Dashboard> with WindowListener {
   }
 
   void _openCommandPalette() {
+    final restricted = Provider.of<AppStateModel>(context, listen: false)
+        .isRestrictedStandardUser;
+    if (restricted) return;
     showLuxCommandPalette(
       context,
       coreManager: widget.coreManager,
@@ -253,18 +268,24 @@ class _DashboardState extends State<Dashboard> with WindowListener {
         context.select<AppStateModel, VisualEffectsTier>((m) => m.visualTier);
     final advancedMode =
         context.select<AppStateModel, bool>((m) => m.advancedMode);
+    final isRestricted =
+        context.select<AppStateModel, bool>((m) => m.isRestrictedStandardUser);
     final isMac = Platform.isMacOS;
 
-    // In Simple Mode, only Proxies (canonical 0) and Settings (canonical 4)
-    // are visible; if the user toggles Simple Mode while on Rules/Connections/
-    // Log, fall back seamlessly to Proxies.
-    final effectiveTab = (!advancedMode && _selectedTab != 0 && _selectedTab != 4)
+    // Restricted standard users (Community / Shared PC policy) are locked to
+    // Proxies (index 0). In Simple Mode, only Proxies (0) and Settings (4)
+    // are visible.
+    final effectiveTab = isRestricted
         ? 0
-        : _selectedTab;
-    final visibleTabs = advancedMode ? _allTabs : _simpleTabs;
-    final sidebarSelectedIndex = advancedMode
-        ? effectiveTab
-        : (effectiveTab == 4 ? 1 : 0);
+        : ((!advancedMode && _selectedTab != 0 && _selectedTab != 4)
+            ? 0
+            : _selectedTab);
+    final visibleTabs = isRestricted
+        ? _restrictedTabs
+        : (advancedMode ? _allTabs : _simpleTabs);
+    final sidebarSelectedIndex = isRestricted
+        ? 0
+        : (advancedMode ? effectiveTab : (effectiveTab == 4 ? 1 : 0));
 
     Widget buildCurrentPage() {
       switch (effectiveTab) {
@@ -296,27 +317,29 @@ class _DashboardState extends State<Dashboard> with WindowListener {
     }
 
     return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        SingleActivator(LogicalKeyboardKey.keyK, meta: isMac, control: !isMac):
-            _openCommandPalette,
-        SingleActivator(LogicalKeyboardKey.comma, meta: isMac, control: !isMac):
-            () => _selectTab(4),
-        SingleActivator(LogicalKeyboardKey.digit1, meta: isMac, control: !isMac):
-            () => _selectTab(0),
-        if (advancedMode) ...{
-          SingleActivator(LogicalKeyboardKey.digit2,
-              meta: isMac, control: !isMac): () => _selectTab(1),
-          SingleActivator(LogicalKeyboardKey.digit3,
-              meta: isMac, control: !isMac): () => _selectTab(2),
-          SingleActivator(LogicalKeyboardKey.digit4,
-              meta: isMac, control: !isMac): () => _selectTab(3),
-          SingleActivator(LogicalKeyboardKey.digit5,
-              meta: isMac, control: !isMac): () => _selectTab(4),
-        } else ...{
-          SingleActivator(LogicalKeyboardKey.digit2,
-              meta: isMac, control: !isMac): () => _selectTab(4),
-        },
-      },
+      bindings: isRestricted
+          ? const <ShortcutActivator, VoidCallback>{}
+          : <ShortcutActivator, VoidCallback>{
+              SingleActivator(LogicalKeyboardKey.keyK,
+                  meta: isMac, control: !isMac): _openCommandPalette,
+              SingleActivator(LogicalKeyboardKey.comma,
+                  meta: isMac, control: !isMac): () => _selectTab(4),
+              SingleActivator(LogicalKeyboardKey.digit1,
+                  meta: isMac, control: !isMac): () => _selectTab(0),
+              if (advancedMode) ...{
+                SingleActivator(LogicalKeyboardKey.digit2,
+                    meta: isMac, control: !isMac): () => _selectTab(1),
+                SingleActivator(LogicalKeyboardKey.digit3,
+                    meta: isMac, control: !isMac): () => _selectTab(2),
+                SingleActivator(LogicalKeyboardKey.digit4,
+                    meta: isMac, control: !isMac): () => _selectTab(3),
+                SingleActivator(LogicalKeyboardKey.digit5,
+                    meta: isMac, control: !isMac): () => _selectTab(4),
+              } else ...{
+                SingleActivator(LogicalKeyboardKey.digit2,
+                    meta: isMac, control: !isMac): () => _selectTab(4),
+              },
+            },
       child: FocusScope(
         autofocus: true,
         child: Focus(
@@ -333,7 +356,9 @@ class _DashboardState extends State<Dashboard> with WindowListener {
                     tabs: visibleTabs,
                     selectedIndex: sidebarSelectedIndex,
                     onSelected: (i) {
-                      if (advancedMode) {
+                      if (isRestricted) {
+                        _selectTab(0);
+                      } else if (advancedMode) {
                         _selectTab(i);
                       } else {
                         _selectTab(i == 1 ? 4 : 0);

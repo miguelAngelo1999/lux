@@ -25,6 +25,8 @@ import 'package:lux/util/app_log.dart';
 const String windowsServiceName = 'LuxCoreService';
 const String windowsServiceDir = r'C:\Program Files\LuxService';
 const String windowsServiceMetaDir = r'C:\ProgramData\LuxService';
+const String windowsServicePrivateDir = r'C:\ProgramData\LuxService\private';
+const String windowsPolicyDir = r'C:\ProgramData\Lux';
 const String windowsServiceMetaPath = r'C:\ProgramData\LuxService\service.json';
 const int _windowsErrorCancelledExitCode = 1223;
 
@@ -99,7 +101,6 @@ class WindowsServiceClient {
   static String _psSingleQuote(String value) =>
       "'${value.replaceAll("'", "''")}'";
 
-  @visibleForTesting
   static String encodePowerShellCommand(String script) {
     final units = script.codeUnits;
     final bytes = Uint8List(units.length * 2);
@@ -217,6 +218,71 @@ class WindowsServiceClient {
     return null;
   }
 
+  /// Checks the service's authenticated `/status` endpoint so callers can
+  /// confirm an already-running worker belongs to the current user (preventing
+  /// Fast User Switching from hijacking another user's worker port).
+  Future<Map<String, dynamic>?> getStatus(WindowsServiceHealth health) async {
+    try {
+      final res = await _dio.get(
+        'http://127.0.0.1:${health.port}/status',
+        options: Options(
+          headers: {
+            HttpHeaders.authorizationHeader: 'Bearer ${health.token}',
+          },
+          sendTimeout: const Duration(milliseconds: 1500),
+          receiveTimeout: const Duration(milliseconds: 1500),
+        ),
+      );
+      if (res.statusCode == 200 && res.data is Map) {
+        return Map<String, dynamic>.from(res.data as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static String _normalizeWindowsPathForCompare(String p) {
+    var s = p.trim().replaceAll('/', r'\').toLowerCase();
+    while (s.length > 3 && s.endsWith(r'\')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s;
+  }
+
+  /// Verifies that an already-running `LuxCoreService` worker belongs to the
+  /// current desktop user by checking both `homeDir` and `userSid` from
+  /// `/status`. Returns `false` if `/status` is unavailable or mismatched.
+  Future<bool> doesRunningCoreMatchCurrentUser(
+    WindowsServiceHealth health,
+    String expectedHomeDir,
+  ) async {
+    if (!health.running || health.corePort < 1024) return false;
+    final status = await getStatus(health);
+    if (status == null) return false;
+    final reportedHome = (status['homeDir'] as String? ?? '').trim();
+    final reportedSid = (status['userSid'] as String? ?? '').trim();
+    if (reportedHome.isEmpty) return false;
+    if (_normalizeWindowsPathForCompare(reportedHome) !=
+        _normalizeWindowsPathForCompare(expectedHomeDir)) {
+      appLog('SERVICE',
+          'ignoring running worker with mismatched homeDir ($reportedHome != $expectedHomeDir)');
+      return false;
+    }
+    final currentSid = await getCurrentUserSid();
+    if (currentSid.isNotEmpty &&
+        reportedSid.isNotEmpty &&
+        reportedSid.toLowerCase() != currentSid.toLowerCase()) {
+      appLog('SERVICE',
+          'ignoring running worker with mismatched userSid ($reportedSid != $currentSid)');
+      return false;
+    }
+    if (currentSid.isNotEmpty && reportedSid.isEmpty) {
+      appLog('SERVICE',
+          'ignoring running worker without userSid while currentSid=$currentSid');
+      return false;
+    }
+    return true;
+  }
+
   /// Returns `true` if `LuxCoreService` is registered in Windows SCM and either
   /// starting or running (e.g. still binding its control port on early boot).
   Future<bool> _isServiceStartingOrRunning() async {
@@ -236,13 +302,13 @@ class WindowsServiceClient {
   /// On early Windows boot, `lux.exe` (Priority 4 `LuxApp` task) can launch a
   /// few hundred milliseconds before `LuxCoreService` (`AUTO_START`) finishes
   /// binding its control port. If `LuxCoreService` is registered in SCM and
-  /// starting/running, wait briefly (up to ~5s) before falling back to UAC.
+  /// starting/running, wait up to ~10s before falling back to UAC.
   Future<WindowsServiceHealth?> getReadyUpToDateService(
     String bundledCorePath,
   ) async {
     var health = await checkHealth();
     if (health == null && await _isServiceStartingOrRunning()) {
-      for (var i = 0; i < 20; i++) {
+      for (var i = 0; i < 40; i++) {
         await Future.delayed(const Duration(milliseconds: 250));
         health = await checkHealth();
         if (health != null) break;
@@ -267,12 +333,16 @@ class WindowsServiceClient {
     final srcCore = _psSingleQuote(bundledCorePath);
     final svcDir = _psSingleQuote(windowsServiceDir);
     final metaDir = _psSingleQuote(windowsServiceMetaDir);
+    final privateDir = _psSingleQuote(windowsServicePrivateDir);
+    final policyDir = _psSingleQuote(windowsPolicyDir);
 
     return r"$ErrorActionPreference = 'Stop'; "
         r"$ProgressPreference = 'SilentlyContinue'; "
         "\$svcName = '$windowsServiceName'; "
         "\$svcDir = $svcDir; "
         "\$metaDir = $metaDir; "
+        "\$privateDir = $privateDir; "
+        "\$policyDir = $policyDir; "
         "\$srcCore = $srcCore; "
         r"$dstSvc = Join-Path $svcDir 'lux_service.exe'; "
         r"$dstCore = Join-Path $svcDir 'lux_core.exe'; "
@@ -289,8 +359,16 @@ class WindowsServiceClient {
         r"Start-Sleep -Milliseconds 300; "
         r"New-Item -ItemType Directory -Path $svcDir -Force | Out-Null; "
         r"New-Item -ItemType Directory -Path $metaDir -Force | Out-Null; "
+        r"New-Item -ItemType Directory -Path $privateDir -Force | Out-Null; "
+        r"New-Item -ItemType Directory -Path $policyDir -Force | Out-Null; "
         r"& icacls.exe $svcDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null; "
+        r'if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }; '
         r"& icacls.exe $metaDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null; "
+        r'if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }; '
+        r"& icacls.exe $privateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' | Out-Null; "
+        r'if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }; '
+        r"& icacls.exe $policyDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null; "
+        r'if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }; '
         r"foreach ($dst in @($dstSvc, $dstCore)) { "
         r"  if (Test-Path $dst) { "
         r"    try { Remove-Item -Path $dst -Force } catch { "

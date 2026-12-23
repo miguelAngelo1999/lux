@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:lux/core/checksum.dart';
 import 'package:lux/util/app_log.dart';
@@ -314,19 +313,27 @@ class ProcessManager {
       // app stays usable in Local Proxy (System) mode without ever elevating.
       final launchUnprivileged = allowUnprivilegedMacOS;
       if (!kDebugMode && !launchUnprivileged) {
-        DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
-        MacOsDeviceInfo macOsInfo = await deviceInfo.macOsInfo;
-        final isBiggerThanMacOs15 = macOsInfo.majorVersion > 15;
-        var owner = await getFileOwner(path);
-        if (owner != "root" || isBiggerThanMacOs15) {
-          if (!isBiggerThanMacOs15) {
+        // On ALL macOS versions (not only > 15): check whether lux_core has
+        // already been split into wrapper + _real and NOPASSWD sudoers covers
+        // _real FIRST. When both hold, launch `sudo -n ${path}_real` directly
+        // with ZERO admin prompt and NEVER hash the shell wrapper.
+        final wrapped = await File('${path}_real').exists();
+        final sudoersReady =
+            wrapped && await isSudoersConfigured('${path}_real');
+        if (wrapped && sudoersReady) {
+          useSudoReal = true;
+          freshlyPrompted = false;
+        } else {
+          if (!wrapped) {
             await verifyCoreBinary(path);
           }
           var i10nLabel = await getInitI10nLabel();
-          var res = await elevateWithStatus(path, i10nLabel.macOSElevateServiceInfo);
+          var res =
+              await elevateWithStatus(path, i10nLabel.macOSElevateServiceInfo);
           if (res.code != 0) {
             telem.telemetryError('elevation-failed',
-                'elevate returned ${res.code}', extra: {'path': path});
+                'elevate returned ${res.code}',
+                extra: {'path': path});
             // A cancelled prompt or a non-admin account that cannot authenticate
             // means elevation can't be satisfied interactively. Surface this as
             // CoreElevationCancelledError so core_manager falls back to

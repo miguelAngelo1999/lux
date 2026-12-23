@@ -144,17 +144,20 @@ Widget segmentedTile<T>({
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: tokens.hairline, width: 0.75),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final opt in options)
-                _SegmentedOption<T>(
-                  label: label(opt),
-                  selected: opt == safeValue,
-                  enabled: onChanged != null,
-                  onTap: () => onChanged?.call(opt),
-                ),
-            ],
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final opt in options)
+                  _SegmentedOption<T>(
+                    label: label(opt),
+                    selected: opt == safeValue,
+                    enabled: onChanged != null,
+                    onTap: () => onChanged?.call(opt),
+                  ),
+              ],
+            ),
           ),
         );
 

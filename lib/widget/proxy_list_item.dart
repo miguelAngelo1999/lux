@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:lux/model/app.dart';
 import 'package:lux/theme.dart';
 import 'package:lux/widget/lux_icons.dart';
 import 'package:lux/widget/pac_rules_dialog.dart';
 import 'package:lux/widget/password_peek_dialog.dart';
+import 'package:lux/widget/proxy_edit_dialog.dart';
 import 'package:lux/widget/proxy_item_action_menu.dart';
 import 'package:lux/util/t_text.dart';
+import 'package:provider/provider.dart';
 
 import '../const/const.dart';
 import '../core/core_config.dart';
@@ -986,10 +989,40 @@ class _ProxyListItemState extends State<ProxyListItem> {
     );
   }
 
+  bool get _isRestrictedUser {
+    try {
+      return Provider.of<AppStateModel>(context, listen: false)
+          .isRestrictedStandardUser;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _openCredentialsOnlyDialog() async {
+    final mgr = widget.coreManager;
+    if (mgr == null) return;
+    final detail = await mgr.getProxyDetail(widget.item.id);
+    if (!mounted || detail == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ProxyEditDialog(
+        coreManager: mgr,
+        initialValue: detail,
+        credentialsOnly: true,
+        onSaved: () {
+          _detailLoaded = false;
+          _loadProxyDetail();
+          widget.onCredentialsSaved?.call();
+        },
+      ),
+    );
+  }
+
   Widget _buildInlineCredentialsStrip(BuildContext context) {
     final tokens = LuxTokens.of(context);
     final item = widget.item;
     final isAuthError = _state == TestState.authError;
+    final isRestricted = _isRestrictedUser;
 
     final usernameField = _inlineFieldShell(
       context,
@@ -1045,7 +1078,7 @@ class _ProxyListItemState extends State<ProxyListItem> {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (!_isPasswordNonRevealable)
+                if (!isRestricted && !_isPasswordNonRevealable)
                   Tooltip(
                     message: tl(context, 'Show'),
                     child: MouseRegion(
@@ -1284,6 +1317,15 @@ class _ProxyListItemState extends State<ProxyListItem> {
     final tokens = LuxTokens.of(context);
     final selected = widget.selected;
     final subtitleUsername = _usernameCtrl.text.trim();
+    bool isRestricted = false;
+    bool allowProxySwitching = true;
+    try {
+      final appState = context.watch<AppStateModel>();
+      isRestricted = appState.isRestrictedStandardUser;
+      allowProxySwitching = appState.allowProxySwitching;
+    } catch (_) {}
+    final effectiveOnSelect =
+        (isRestricted && !allowProxySwitching) ? null : widget.onSelect;
 
     final titleText = item.name.isNotEmpty
         ? item.name
@@ -1294,8 +1336,9 @@ class _ProxyListItemState extends State<ProxyListItem> {
         final compactRow = constraints.maxWidth < 470;
         final ultraCompact = constraints.maxWidth < 410;
         return InkWell(
-          onTap:
-              widget.onSelect == null ? null : () => widget.onSelect!(item.id),
+          onTap: effectiveOnSelect == null
+              ? null
+              : () => effectiveOnSelect(item.id),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             child: Row(children: [
@@ -1571,7 +1614,36 @@ class _ProxyListItemState extends State<ProxyListItem> {
                   const SizedBox(width: 5),
                 ],
                 if (_supportsCredentials) ...[
-                  _credentialsToggleButton(context),
+                  if (isRestricted &&
+                      (item.type == 'http' || item.type == 'socks5'))
+                    SizedBox(
+                      height: 26,
+                      child: FilledButton.icon(
+                        key: Key('restricted-credentials-button-${item.id}'),
+                        onPressed: _openCredentialsOnlyDialog,
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                          minimumSize: const Size(0, 26),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(7)),
+                        ),
+                        icon: const LuxIcon(
+                          LuxGlyph.key,
+                          size: 12,
+                          color: Colors.white,
+                        ),
+                        label: Text(
+                          tl(context, 'Credentials'),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    _credentialsToggleButton(context),
                   const SizedBox(width: 5),
                 ],
                 Tooltip(
@@ -1615,14 +1687,15 @@ class _ProxyListItemState extends State<ProxyListItem> {
                 ),
                 const SizedBox(width: 2),
               ],
-              ProxyItemActionMenu(
-                onClick: widget.onChange,
-                controller: menuController,
-                id: item.id,
-                type: item.type,
-                passwordLocked: item.passwordLocked,
-                hasPac: (item.pacUrl ?? '').isNotEmpty,
-              ),
+              if (!isRestricted)
+                ProxyItemActionMenu(
+                  onClick: widget.onChange,
+                  controller: menuController,
+                  id: item.id,
+                  type: item.type,
+                  passwordLocked: item.passwordLocked,
+                  hasPac: (item.pacUrl ?? '').isNotEmpty,
+                ),
             ]),
           ),
         );

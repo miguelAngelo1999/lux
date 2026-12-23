@@ -16,8 +16,8 @@ const canonicalRealCorePath =
 
 const _helperDir = '/Library/PrivilegedHelperTools/com.github.igoogolx.lux';
 
-/// Builds the `/etc/sudoers.d/lux_core` body granting the NOPASSWD rules Lux
-/// needs to configure TUN + system proxy.
+/// Builds the `/etc/sudoers.d/lux_core` body granting the NOPASSWD rule Lux
+/// needs to run the privileged core binary (`lux_core_real`).
 ///
 /// Scoped to the `%staff` group rather than a single username: on macOS every
 /// local human account (Admin and Standard alike) belongs to group `staff`
@@ -25,14 +25,10 @@ const _helperDir = '/Library/PrivilegedHelperTools/com.github.igoogolx.lux';
 /// ALL existing and future standard accounts on a shared Mac, and re-running
 /// setup under a second account never overwrites the first account's access.
 ///
-/// Rules stay pinned to the exact root-owned binary and helper-script paths so
-/// the grant can never be widened to an arbitrary command.
-String buildSudoersContent(String canonicalRealCorePath, String helperDir) {
-  return '%staff ALL=(root) NOPASSWD: $canonicalRealCorePath *\n'
-      '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_proxy_apply.sh *\n'
-      '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_proxy_clear.sh\n'
-      '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_cert_install.sh\n'
-      '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_updater.sh\n';
+/// Only the exact root-owned `lux_core_real` binary path is granted — never
+/// user-writable helper scripts under `/bin/bash`.
+String buildSudoersContent(String canonicalRealCorePath, [String? helperDir]) {
+  return '%staff ALL=(root) NOPASSWD: $canonicalRealCorePath *\n';
 }
 
 Future<String?> getFileOwner(String path) async {
@@ -60,26 +56,31 @@ Future<String?> getFileOwner(String path) async {
 /// rule covers that exact path.
 /// Public entry point to the sudoers check, used by core_manager to decide
 /// whether macOS can elevate without prompting.
-Future<bool> isSudoersConfigured() => _isSudoersConfigured();
+Future<bool> isSudoersConfigured([String? realCorePath]) =>
+    _isSudoersConfigured(realCorePath ?? canonicalRealCorePath);
 
-Future<bool> _isSudoersConfigured() async {
+Future<bool> _isSudoersConfigured(String targetRealPath) async {
   final sudoersFile = File('/etc/sudoers.d/lux_core');
   if (!await sudoersFile.exists()) return false;
   try {
+    // Primary probe: `sudo -n -l <realCorePath>`. Works on macOS sudoers(5)
+    // with `NOPASSWD: <realCorePath> *`.
     final result = await Process.run(
       'sudo',
-      ['-n', '-l', canonicalRealCorePath],
+      ['-n', '-l', targetRealPath],
       runInShell: false,
     ).timeout(const Duration(seconds: 3));
-    return result.exitCode == 0;
+    if (result.exitCode == 0) return true;
+    // Fallback probe for sudo builds requiring at least one argument to match `*`.
+    final argResult = await Process.run(
+      'sudo',
+      ['-n', '-l', targetRealPath, '--version'],
+      runInShell: false,
+    ).timeout(const Duration(seconds: 3));
+    return argResult.exitCode == 0;
   } catch (_) {
-    // Timed out or sudo unavailable. `sudo -n -l <path>` is a fast, local
-    // check that returns promptly when a NOPASSWD rule exists; it only hangs
-    // or errors when something is broken (e.g. a stale/invalid sudoers file,
-    // or sudo waiting on a password it can't ask for non-interactively).
-    // Returning `false` here means the fast path is skipped and setup runs
-    // again, rather than blindly launching with `sudo -n` which would then
-    // fail immediately and leave the core unable to start.
+    // Timed out or sudo unavailable. Returning `false` skips the fast path and
+    // lets setup run again rather than blindly launching with `sudo -n`.
     return false;
   }
 }
@@ -113,7 +114,8 @@ Future<int> elevate(String path, message) async {
 Future<({int code, bool prompted, String stderr, bool cancelled})>
     elevateWithStatus(String path, message) async {
   appLog('CORE', 'elevate() checking wrapper and sudoers...');
-  if (await _isWrapped(path) && await _isSudoersConfigured()) {
+  final realCorePath = '${path}_real';
+  if (await _isWrapped(path) && await _isSudoersConfigured(realCorePath)) {
     appLog('CORE', 'elevate() fast path — already configured');
     debugPrint('Elevation already configured via sudoers, skipping prompt.');
     return (code: 0, prompted: false, stderr: '', cancelled: false);
@@ -122,7 +124,6 @@ Future<({int code, bool prompted, String stderr, bool cancelled})>
 
   final dir = File(path).parent.path;
   final realPath = '$dir/lux_core_real';
-  final user = Platform.environment['USER'] ?? 'root';
   final sudoersContent = buildSudoersContent(canonicalRealCorePath, _helperDir);
 
   // Write the setup steps to a per-invocation temp script inside a unique temp
@@ -136,7 +137,6 @@ Future<({int code, bool prompted, String stderr, bool cancelled})>
 set -e
 BIN="$path"
 REAL="$realPath"
-USER_NAME="$user"
 
 # Clear quarantine first. macOS blocks mv/chmod on downloaded apps until this
 # is done, and it requires root — which we have inside this osascript block.
@@ -155,13 +155,14 @@ fi
 # Wrapper: a plain script, NOT setuid. The kernel ignores setuid on
 # interpreted files, and stripping the read bit makes it unexecutable.
 printf '#!/bin/bash\\nexec sudo "$realPath" "\$@"\\n' > "\$BIN"
+chown root:wheel "\$BIN"
 chmod 755 "\$BIN"
 
 chown root:wheel "\$REAL"
 chmod 4755 "\$REAL"
 
 mkdir -p $_helperDir
-chown "\$USER_NAME":staff $_helperDir
+chown root:wheel $_helperDir
 chmod 755 $_helperDir
 
 # NOPASSWD rules scoped to the staff group so every local human account (Admin

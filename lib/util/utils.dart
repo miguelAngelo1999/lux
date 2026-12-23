@@ -117,6 +117,47 @@ void exitApp() async {
   exit(0);
 }
 
+/// Returns `true` when [host] refers to the local loopback core API.
+bool isLocalCoreHost(String host) {
+  final h = host.trim().toLowerCase();
+  return h.isEmpty ||
+      h == '127.0.0.1' ||
+      h == 'localhost' ||
+      h == '::1' ||
+      h == '[::1]' ||
+      h == '0.0.0.0';
+}
+
+/// Returns `true` when [e] represents a transient connection-refused or timeout
+/// error contacting the local `lux_core` daemon (including `SocketException`
+/// wrapped inside `DioExceptionType.unknown` and Windows PT-BR errno 1225).
+bool isTransientCoreConnectionError(Object e) {
+  if (e is DioException) {
+    final host = e.requestOptions.uri.host;
+    final isConnType = e.type == DioExceptionType.connectionError ||
+        e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.sendTimeout;
+    if (isLocalCoreHost(host) && isConnType) {
+      return true;
+    }
+    final inner = e.error;
+    if (inner is SocketException &&
+        (isLocalCoreHost(host) ||
+            isTransientConnectionRefusedText(inner.toString()))) {
+      return true;
+    }
+    if (isTransientConnectionRefusedText(e.toString())) {
+      return true;
+    }
+    return false;
+  }
+  if (e is SocketException) {
+    return isTransientConnectionRefusedText(e.toString());
+  }
+  return isTransientConnectionRefusedText(e.toString());
+}
+
 String extractErrorMessage(dynamic e) {
   if (e is DioException) {
     final data = e.response?.data;
@@ -132,24 +173,45 @@ String extractErrorMessage(dynamic e) {
     } else if (data is String && data.trim().isNotEmpty) {
       return data.trim();
     }
+    final host = e.requestOptions.uri.host;
     switch (e.type) {
       case DioExceptionType.connectionError:
       case DioExceptionType.connectionTimeout:
       case DioExceptionType.sendTimeout:
       case DioExceptionType.receiveTimeout:
-        final host = e.requestOptions.uri.host;
-        if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
+        if (isLocalCoreHost(host)) {
           return 'Lux background engine is reconnecting. Please try again in a moment.';
         }
         return 'Connection error while contacting server.';
-      default:
-        break;
-    }
-    if (e.message != null && e.message!.trim().isNotEmpty) {
-      return e.message!.trim();
+      case DioExceptionType.unknown:
+        if (e.error is SocketException ||
+            isTransientConnectionRefusedText(e.toString())) {
+          if (isLocalCoreHost(host)) {
+            return 'Lux background engine is reconnecting. Please try again in a moment.';
+          }
+          return 'Connection error while contacting server.';
+        }
+        return 'Connection error while contacting server.';
+      case DioExceptionType.badResponse:
+        final status = e.response?.statusCode;
+        return status != null
+            ? 'Request failed (HTTP $status).'
+            : 'Request failed.';
+      case DioExceptionType.cancel:
+        return 'Request cancelled.';
+      case DioExceptionType.badCertificate:
+        return 'Certificate validation failed.';
     }
   }
-  return e.toString();
+  if (e is SocketException) {
+    return isTransientConnectionRefusedText(e.toString())
+        ? 'Lux background engine is reconnecting. Please try again in a moment.'
+        : 'Connection error while contacting server.';
+  }
+  final raw = e.toString();
+  final sanitized = sanitizeNotificationBody(raw);
+  return sanitized ??
+      'Lux background engine is reconnecting. Please try again in a moment.';
 }
 
 Future<void> setAutoConnect(CoreManager? coreManager) async {
@@ -182,8 +244,10 @@ Future<void> setAutoConnect(CoreManager? coreManager) async {
     coreManager.appState.userWantsRunning = true;
     coreManager.appState.pausedForNoNetwork = true;
     coreManager.startPausedPoll();
-    final msg = extractErrorMessage(e);
-    notifier.show(tr().connectOnOpenErrMsg(msg));
+    if (!isTransientCoreConnectionError(e)) {
+      final msg = extractErrorMessage(e);
+      notifier.show(tr().connectOnOpenErrMsg(msg));
+    }
   }
 }
 

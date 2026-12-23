@@ -875,8 +875,42 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
   Widget build(BuildContext context) {
     final tokens = LuxTokens.of(context);
     final appState = context.watch<AppStateModel>();
+    final isRestricted = appState.isRestrictedStandardUser;
+    final canSwitchProxy = appState.allowProxySwitching;
     return Column(
       children: [
+        if (isRestricted)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Container(
+              key: const Key('proxies-managed-banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: tokens.cobalt.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: tokens.cobalt.withValues(alpha: 0.30),
+                  width: 0.75,
+                ),
+              ),
+              child: Row(
+                children: [
+                  LuxIcon(LuxGlyph.shield, size: 15, color: tokens.cobalt),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TText(
+                      'Managed by Administrator — Enter your proxy username & password to connect',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         // Combined Hero Status Card + Auto-switch + Detect Proxy toolbar row
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -886,6 +920,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
               return Row(
                 children: [
                   Expanded(child: _buildStatusBanner(context, appState)),
+                  if (!isRestricted) ...[
                   const SizedBox(width: 6),
                   // 1-click Auto Home/Office & Stay connected control
                   Tooltip(
@@ -1199,6 +1234,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
                             ),
                           ),
                         ),
+                  ],
                 ],
               );
             },
@@ -1207,7 +1243,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
         Expanded(
           child: RadioGroup<String>(
             groupValue: proxyListGroup.selectedId,
-            onChanged: handleSelectProxy,
+            onChanged: canSwitchProxy ? handleSelectProxy : (_) {},
             child: proxyListGroup.groups.isEmpty
                 ? const Center(
                     child: TText('No proxies configured',
@@ -1226,7 +1262,7 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
                           onCollapse: () =>
                               {handleCollapse(proxyListGroup.groups[index])},
                           onItemChange: _handleItemChange,
-                          onSelect: handleSelectProxy,
+                          onSelect: canSwitchProxy ? handleSelectProxy : null,
                           selectedId: proxyListGroup.selectedId,
                           subscriptionList: subscriptionList,
                           coreManager: widget.coreManager,
@@ -1236,7 +1272,8 @@ class _ProxiesPageState extends State<ProxiesPage> with WindowListener {
                           },
                           selectedController: _selectedItemController,
                           onCredentialsSaved: refreshData,
-                          onPeekPassword: widget.onPeekPassword,
+                          onPeekPassword:
+                              isRestricted ? null : widget.onPeekPassword,
                         );
                       },
                     ),

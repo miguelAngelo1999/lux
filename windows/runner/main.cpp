@@ -125,18 +125,44 @@ void FocusExistingLuxWindow(UINT show_msg) {
   }
 }
 
+bool IsHandoffLaunch() {
+  wchar_t buf[8] = {};
+  const DWORD len =
+      ::GetEnvironmentVariableW(L"LUX_HANDOFF_DONE", buf,
+                                static_cast<DWORD>(std::size(buf)));
+  return len == 1 && buf[0] == L'1';
+}
+
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   const UINT kShowWindowMsg = GetShowWindowMessage();
+  const bool is_handoff = IsHandoffLaunch();
 
   HANDLE hMutex = ::CreateMutexW(
       nullptr, TRUE, L"Local\\com.github.igoogolx.lux.SingleInstance");
-  const DWORD mutex_err = ::GetLastError();
-  const bool already_running =
+  DWORD mutex_err = ::GetLastError();
+  bool already_running =
       (hMutex != nullptr && mutex_err == ERROR_ALREADY_EXISTS) ||
       (hMutex == nullptr && mutex_err == ERROR_ACCESS_DENIED);
+  if (already_running && is_handoff) {
+    // When redirecting from a stale per-user install to Program Files, give
+    // the exiting instance up to ~5s to release the session mutex.
+    for (int attempt = 0; attempt < 50 && already_running; ++attempt) {
+      if (hMutex != nullptr) {
+        ::CloseHandle(hMutex);
+        hMutex = nullptr;
+      }
+      ::Sleep(100);
+      hMutex = ::CreateMutexW(
+          nullptr, TRUE, L"Local\\com.github.igoogolx.lux.SingleInstance");
+      mutex_err = ::GetLastError();
+      already_running =
+          (hMutex != nullptr && mutex_err == ERROR_ALREADY_EXISTS) ||
+          (hMutex == nullptr && mutex_err == ERROR_ACCESS_DENIED);
+    }
+  }
   if (already_running) {
     const bool is_startup =
         command_line != nullptr &&

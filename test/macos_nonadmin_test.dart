@@ -124,26 +124,22 @@ void main() {
           reason: 'a bare-username rule must never be emitted');
     });
 
-    test('pins the exact canonical binary and helper script paths', () {
+    test('pins ONLY the exact canonical lux_core_real binary path', () {
       final content = buildSudoersContent(canonical, helperDir);
       expect(content.contains('%staff ALL=(root) NOPASSWD: $canonical *'),
           isTrue);
-      expect(
-          content.contains(
-              '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_proxy_apply.sh *'),
-          isTrue);
-      expect(
-          content.contains(
-              '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_proxy_clear.sh'),
-          isTrue);
-      expect(
-          content.contains(
-              '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_cert_install.sh'),
-          isTrue);
-      expect(
-          content.contains(
-              '%staff ALL=(root) NOPASSWD: /bin/bash $helperDir/lux_updater.sh'),
-          isTrue);
+      expect(content.contains('/bin/bash'), isFalse,
+          reason: 'no /bin/bash helper script sudoers rules may be emitted');
+      expect(content.contains('lux_updater.sh'), isFalse);
+      expect(content.contains('lux_proxy_apply.sh'), isFalse);
+      expect(content.contains('lux_proxy_clear.sh'), isFalse);
+      expect(content.contains('lux_cert_install.sh'), isFalse);
+      final lines = content
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      expect(lines.length, 1);
     });
   });
 
