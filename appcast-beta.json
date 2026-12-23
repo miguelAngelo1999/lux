@@ -1,17 +1,17 @@
 {
-  "version": "1.50.175",
+  "version": "1.50.176",
   "channel": "beta",
-  "notes": "release (beta): 1.50.174",
+  "notes": "release (beta): 1.50.175",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "4f818f7397291f9b6a02829c33dea8b873c1003447e1a05c76dc8e3df5b68238",
-    "size": 46577574,
-    "version": "1.50.175"
+    "sha256": "df24a6ea3b4fadc493712d806a08d3e789ee18e7413e4406209ab791491a5a78",
+    "size": 46577396,
+    "version": "1.50.176"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "6a5614092b6fc1df82889edd9de47195c8c2c02033efd0c08ea722edfc9c0f55",
-    "size": 26315065,
-    "version": "1.50.175"
+    "sha256": "ed8fda70b5fc59ef54a34d1b0069c094fc79d064e1644965f68009e342c28fc9",
+    "size": 26315023,
+    "version": "1.50.176"
   }
 }
