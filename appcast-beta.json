@@ -1,17 +1,17 @@
 {
-  "version": "1.50.176",
+  "version": "1.50.177",
   "channel": "beta",
-  "notes": "release (beta): 1.50.175",
+  "notes": "Merge remote-tracking branch 'lux-app/rebuild/clean-base' into rebuild/clean-base",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "df24a6ea3b4fadc493712d806a08d3e789ee18e7413e4406209ab791491a5a78",
-    "size": 46577396,
-    "version": "1.50.176"
+    "sha256": "61159fc8434efc9bbd35b59ff299562035ed96a7d4fe72cd455d689d336b711e",
+    "size": 46932445,
+    "version": "1.50.177"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "ed8fda70b5fc59ef54a34d1b0069c094fc79d064e1644965f68009e342c28fc9",
-    "size": 26315023,
-    "version": "1.50.176"
+    "sha256": "b640e32b518b592a5722da45cdc3f3f4b5dd8140d5038977b387d18df1d634f9",
+    "size": 26418109,
+    "version": "1.50.177"
   }
 }
