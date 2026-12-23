@@ -1,17 +1,17 @@
 {
-  "version": "1.50.165",
+  "version": "1.50.176",
   "channel": "beta",
-  "notes": "fix(macos): use kernel flock for single-instance lock to prevent PID-reuse self-exit on reboot",
+  "notes": "release (beta): 1.50.175",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "35f0f2b74534e0592a785701b7d27b086bb0ddb597f9421a71b8ce68f91786b3",
-    "size": 46509972,
-    "version": "1.50.165"
+    "sha256": "df24a6ea3b4fadc493712d806a08d3e789ee18e7413e4406209ab791491a5a78",
+    "size": 46577396,
+    "version": "1.50.176"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "4b6fdaf25d5d1470451b0acf3f51c36352a20b7b1ceeaaa6533ac00ae1669b11",
-    "size": 26296619,
-    "version": "1.50.165"
+    "sha256": "ed8fda70b5fc59ef54a34d1b0069c094fc79d064e1644965f68009e342c28fc9",
+    "size": 26315023,
+    "version": "1.50.176"
   }
 }
