@@ -1,17 +1,17 @@
 {
-  "version": "1.50.177",
+  "version": "1.50.178",
   "channel": "beta",
-  "notes": "Merge remote-tracking branch 'lux-app/rebuild/clean-base' into rebuild/clean-base",
+  "notes": "fix(release): always prompt All-Users mode over old per-user installs, fix beta download page label & lux-app CI target",
   "macOS": {
     "url": "https://drive.usercontent.google.com/download?id=1eNi0j3mwEtpBQJmHmvg-AVn1vzaSbP8x&export=download&confirm=t",
-    "sha256": "61159fc8434efc9bbd35b59ff299562035ed96a7d4fe72cd455d689d336b711e",
-    "size": 46932445,
-    "version": "1.50.177"
+    "sha256": "052033851a668f74253d10ec45e8a58dff4a562284542df52c374f04e66edaac",
+    "size": 46933893,
+    "version": "1.50.178"
   },
   "windows": {
     "url": "https://drive.usercontent.google.com/download?id=1M-ZD53ltBLX8KzpexH_qSGj5Rzz7Q5LU&export=download&confirm=t",
-    "sha256": "b640e32b518b592a5722da45cdc3f3f4b5dd8140d5038977b387d18df1d634f9",
-    "size": 26418109,
-    "version": "1.50.177"
+    "sha256": "778ca144199a880228fe310140e41297384ec3f12b768696a20a5b4286a4233c",
+    "size": 26418166,
+    "version": "1.50.178"
   }
 }
